@@ -243,7 +243,7 @@ module fpx_macro
     !!
     !! @ingroup group_include
     interface
-        subroutine read_unit(iunit, ounit, macros, from_include)
+        recursive subroutine read_unit(iunit, ounit, macros, from_include)
             import macro; implicit none
             integer, intent(in)                     :: iunit
             integer, intent(in)                     :: ounit
@@ -578,10 +578,10 @@ contains
                     if (expanded(c:c + n - 1) == macros(i)) then
                         found = .true.
                         if (len_trim(expanded(c:)) > n) then
-                            found = verify(expanded(c + n:c + n), ' ()[]<>&;.,^~!/*-+\="' // "'") == 0
+                            found = is_boundary(expanded(c + n:c + n))
                         end if
                         if (found .and. c > 1) then
-                            found = verify(expanded(c - 1:c - 1), ' ()[]<>&;.,^~!/*-+\="' // "'") == 0
+                            found = is_boundary(expanded(c - 1:c - 1))
                         end if
                     end if
 
@@ -667,15 +667,12 @@ contains
                                                         if (c1 == 1 .and. cend == l + 1) then
                                                             exit checkbck
                                                         else if (c1 > 1 .and. l == cend - 1) then
-                                                            if (verify(temp(c1 - 1:c1 - 1), ' #()[]<>&;.,!/*-+\="' // "'") /= 0) &
-                                                                    cycle wloop
+                                                            if (.not. is_boundary(temp(c1 - 1:c1 - 1))) cycle wloop
                                                         else if (c1 <= 1 .and. cend <= l) then
-                                                            if (verify(temp(cend:cend), ' #()[]<>&;.,!/*-+\="' // "'") /= 0) cycle &
-                                                                    wloop
+                                                            if (.not. is_boundary(temp(cend:cend))) cycle wloop
                                                         else
-                                                            if (verify(temp(c1 - 1:c1 - 1), ' #()[]<>&;.,!/*-+\="' // "'") /= 0 &
-                                                                    .or. verify(temp(cend:cend), ' #()[]<>$&;.,!/*-+\="' // "'") /=&
-                                                                    & 0) cycle wloop
+                                                            if (.not. is_boundary(temp(c1 - 1:c1 - 1)) &
+                                                                    .or. .not. is_boundary(temp(cend:cend))) cycle wloop
                                                         end if
                                                     end block checkbck
                                                     pos = c1
@@ -881,6 +878,29 @@ contains
             errmsg = ''
         end if
     end subroutine
+
+    !> Check whether a character can delimit an identifier.
+    !!
+    !! A macro or parameter name only matches where the characters around
+    !! it are not identifier characters (letters, digits, `_`), as in C.
+    !! The @ref NOEXPAND marker is not a delimiter either, so that a name
+    !! marked as not to be expanded never matches.
+    !!
+    !! @param[in] ch Character next to a candidate name
+    !! @return `.true.` if `ch` delimits an identifier
+    !!
+    !! @private
+    !! @ingroup group_macro
+    pure logical function is_boundary(ch) result(res)
+        character(*), intent(in) :: ch
+
+        select case (ch)
+        case ('a':'z', 'A':'Z', '0':'9', '_', NOEXPAND)
+            res = .false.
+        case default
+            res = .true.
+        end select
+    end function
 
     !> Locate the start of a Fortran comment in a source line.
     !!
