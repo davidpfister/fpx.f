@@ -1,0 +1,9 @@
+! Regression test for B12 and B14: identifiers are delimited by any
+! character that cannot be part of a name, in code and in #if expressions
+b(1:10), c(10:2*10), d(10%2), e(10|10)
+x = arr(1:10)
+v_ge_3 = 1
+no_spaces = 1
+arithmetic = 1
+defined_no_parens = 1
+definedness_is_a_name = 1

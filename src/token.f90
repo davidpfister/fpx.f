@@ -239,7 +239,7 @@ contains
                 tokens(ntokens)%start = i
                 i = i + 1
                 in_word = .false.
-            else if (starts_with(temp(i:), 'defined')) then
+            else if (is_defined_keyword(temp(i:len_expr))) then
                 i = i + 7
                 do while (i <= len_expr .and. temp(i:i) == ' ')
                     i = i + 1
@@ -256,7 +256,8 @@ contains
                     i = pos + 1
                 else
                     pos = i
-                    do while (pos <= len_expr .and. temp(pos:pos) /= ' ')
+                    do while (pos <= len_expr)
+                        if (.not. is_ident_char(temp(pos:pos)) .and. temp(pos:pos) /= achar(1)) exit
                         pos = pos + 1
                     end do
                     tokens(ntokens)%value = trim(adjustl(temp(i:pos - 1)))
@@ -283,13 +284,24 @@ contains
                 i = pos
                 in_word = .false.
             else
+                ! An identifier is [A-Za-z_][A-Za-z0-9_]*. The achar(1) marker
+                ! that macro expansion puts in front of a painted (non-expandable)
+                ! name is kept as part of the name, so that it stays undefined.
+                ! Any other character is a one-character unknown token, which the
+                ! parser reports, instead of being glued to its neighbours.
                 pos = i
-                do while (pos <= len_expr .and. temp(pos:pos) /= ' ' .and. &
-                        temp(pos:pos) /= '(' .and. temp(pos:pos) /= ')')
-                    pos = pos + 1
-                end do
-                tokens(ntokens)%value = trim(temp(i:pos - 1))
-                tokens(ntokens)%type = identifier
+                if (is_ident_start(temp(i:i))) then
+                    pos = i + 1
+                    do while (pos <= len_expr)
+                        if (.not. is_ident_char(temp(pos:pos))) exit
+                        pos = pos + 1
+                    end do
+                    tokens(ntokens)%type = identifier
+                else
+                    pos = i + 1
+                    tokens(ntokens)%type = unknown
+                end if
+                tokens(ntokens)%value = temp(i:pos - 1)
                 tokens(ntokens)%start = i
                 i = pos
                 in_word = .false.
@@ -306,6 +318,47 @@ contains
         character(*), intent(in) :: ch
 
         res = verify(ch, '0123456789') == 0
+    end function
+
+    !> Tests whether `str` starts with the `defined` operator as a whole word
+    !! (so that a name such as `definedness` stays an identifier).
+    !!
+    !! @ingroup group_token
+    logical function is_defined_keyword(str) result(res)
+        character(*), intent(in) :: str
+
+        res = starts_with(str, 'defined')
+        if (res .and. len(str) > 7) res = .not. is_ident_char(str(8:8))
+    end function
+
+    !> Tests whether a character can start an identifier: a letter, '_', or
+    !! the achar(1) marker of a painted (non-expandable) macro name.
+    !!
+    !! @ingroup group_token
+    logical elemental function is_ident_start(ch) result(res)
+        character(1), intent(in) :: ch
+
+        select case (ch)
+        case ('a':'z', 'A':'Z', '_', achar(1))
+            res = .true.
+        case default
+            res = .false.
+        end select
+    end function
+
+    !> Tests whether a character can continue an identifier: a letter, a
+    !! digit or '_'.
+    !!
+    !! @ingroup group_token
+    logical elemental function is_ident_char(ch) result(res)
+        character(1), intent(in) :: ch
+
+        select case (ch)
+        case ('a':'z', 'A':'Z', '0':'9', '_')
+            res = .true.
+        case default
+            res = .false.
+        end select
     end function
 
     !> Detects whether a string starts a typeless constant (hex, octal, binary).
