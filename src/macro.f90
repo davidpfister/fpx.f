@@ -644,8 +644,9 @@ contains
 
                                     ! Substitute regular parameters
                                     argbck :block
-                                        integer :: c1, h1
+                                        integer :: c1, h1, kept
                                         logical :: opened
+                                        character(:), allocatable :: ins
 
                                         opened = .false.
                                         jloop: do j = 1, size(macros(i)%params)
@@ -678,36 +679,32 @@ contains
                                                         end if
                                                     end block checkbck
                                                     pos = c1
-                                                    c1 = c1 + len_trim(macros(i)%params(j)) - 1
                                                     start = pos + len_trim(macros(i)%params(j))
+                                                    ! temp(:kept) is kept and ins replaces the parameter (and
+                                                    ! a preceding '#' operator when the argument is stringified).
+                                                    kept = pos - 1
+                                                    ins = arg_values(j)%chars
                                                     if (pos == 2) then
                                                         if (temp(pos - 1:pos - 1) == '#') then
-                                                            temp = trim(temp(:pos - 2) // '"' // arg_values(j) // '"' // trim(temp(&
-                                                                    start:)))
-                                                        else
-                                                            temp = trim(temp(:pos - 1) // arg_values(j) // trim(temp(start:)))
+                                                            kept = 0
+                                                            ins = '"' // arg_values(j)%chars // '"'
                                                         end if
                                                     elseif (pos > 2) then
                                                         h1 = pos - 1
                                                         if (previous(temp, h1) == '#') then
                                                             if (h1 == 1) then
-                                                                temp = trim(temp(:h1 - 1) // '"' // arg_values(j) // '"' // trim(&
-                                                                        temp(start:)))
-                                                            else
-                                                                if (temp(h1 - 1:h1 - 1) /= '#') then
-                                                                    temp = trim(temp(:h1 - 1) // '"' // arg_values(j) // '"' // &
-                                                                            trim(temp(start:)))
-                                                                else
-                                                                    temp = trim(temp(:pos - 1) // arg_values(j) // trim(temp(start:&
-                                                                            )))
-                                                                end if
+                                                                kept = 0
+                                                                ins = '"' // arg_values(j)%chars // '"'
+                                                            else if (temp(h1 - 1:h1 - 1) /= '#') then
+                                                                kept = h1 - 1
+                                                                ins = '"' // arg_values(j)%chars // '"'
                                                             end if
-                                                        else
-                                                            temp = trim(temp(:pos - 1) // arg_values(j) // trim(temp(start:)))
                                                         end if
-                                                    else
-                                                        temp = trim(temp(:pos - 1) // arg_values(j) // trim(temp(start:)))
                                                     end if
+                                                    temp = trim(temp(:kept) // ins // trim(temp(start:)))
+                                                    ! Resume after the inserted text: an argument that contains
+                                                    ! the parameter name must not be substituted again.
+                                                    c1 = kept + len(ins)
                                                 end if
                                             end do wloop
                                         end do jloop
@@ -727,6 +724,8 @@ contains
                                                             label=label_type('No token before ##', pos, 2), &
                                                             source=trim(ctx%path)), &
                                                             temp, ctx%line))
+                                                    ! Drop the operator, or the same '##' is found forever.
+                                                    temp = trim(adjustl(temp(pos + 2:)))
                                                     cycle
                                                 end if
 
@@ -740,12 +739,14 @@ contains
 
                                                 ! Find token2 (after ##)
                                                 k = pos + 2
-                                                if (k > len(temp)) then
+                                                if (k > len_trim(temp)) then
                                                     call printf(render(diagnostic_report(LEVEL_ERROR, &
                                                             message='Syntax error', &
                                                             label=label_type('No token after ##', pos, 2), &
                                                             source=trim(ctx%path)), &
                                                             temp, ctx%line))
+                                                    ! Drop the operator, or the same '##' is found forever.
+                                                    temp = trim(temp(:pos - 1))
                                                     cycle
                                                 end if
 

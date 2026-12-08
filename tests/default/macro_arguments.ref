@@ -1,0 +1,7 @@
+! Regression test for B09-B10: an argument containing the parameter name is
+! substituted once, and '##' at either end of a body does not hang
+y1 = 1 + x
+y2 = (x+1)*(x+1)
+y3 = a "x x" b
+y4 = 1
+y5 = 2
