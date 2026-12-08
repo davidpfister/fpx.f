@@ -204,6 +204,38 @@ TESTPROGRAM(test_logging)
         close(u, status='delete')
     END_TEST
 
+    ! Regression test for B30: #error is reported as a counted error and
+    ! preprocessing goes on; the library never stops the program.
+    TEST('test_error_directive')
+        use fpx_logging
+        use fpx_parser, only: preprocess
+        use, intrinsic :: iso_fortran_env, only: error_unit
+
+        character(256) :: line
+        integer :: u, ios
+
+        open(newunit=u, file='error_directive.F90', status='replace', action='write')
+        write(u, '(A)') '#error"no blank before the message"'
+        write(u, '(A)') 'kept = 1'
+        close(u)
+        open(newunit=u, status='scratch', action='readwrite')
+        diagnostic_unit = u
+        nocolor = .true.
+        call preprocess('error_directive.F90', 'error_directive.out')
+        diagnostic_unit = error_unit
+        EXPECT_EQ(error_count, 1)
+        rewind(u)
+        read(u, '(A)', iostat=ios) line
+        EXPECT_STREQ(trim(line), 'error: "no blank before the message"')
+        close(u)
+        open(newunit=u, file='error_directive.out', status='old', action='read')
+        read(u, '(A)', iostat=ios) line
+        EXPECT_STREQ(trim(line), 'kept = 1')
+        close(u, status='delete')
+        open(newunit=u, file='error_directive.F90', status='old')
+        close(u, status='delete')
+    END_TEST
+
     TEST('test_logging')
         use fpx_logging
 
@@ -226,7 +258,7 @@ TESTPROGRAM(test_logging)
                 source = __FILE__), &
                 '#elifdef _DEBUG', 5)
                 
-        EXPECT_STREQ(errmsg, 'error: Syntax error'//nl//' --> '//__FILE__//':1:1-16'//nl//'  |'//nl//'5 | #elifdef _DEBUG'//nl//'  | ^^^^^^^^^^^^^^^ #elifdef without matching #if'//nl//'  |')
+        EXPECT_STREQ(errmsg, 'error: Syntax error'//nl//' --> '//__FILE__//':5:1-16'//nl//'  |'//nl//'5 | #elifdef _DEBUG'//nl//'  | ^^^^^^^^^^^^^^^ #elifdef without matching #if'//nl//'  |')
         
         !define
         errmsg = render(diagnostic_report(LEVEL_ERROR, &
@@ -235,14 +267,14 @@ TESTPROGRAM(test_logging)
                 source = __FILE__), &
                 '#define FOO(x, y', 12)
                 
-        EXPECT_STREQ(errmsg, 'error: Syntax error'//nl//'  --> '//__FILE__//':1:17-18'//nl//'   |'//nl//'12 | #define FOO(x, y'//nl//'   |                 ^ Missing closing parenthesis in macro definition'//nl//'   |')
+        EXPECT_STREQ(errmsg, 'error: Syntax error'//nl//'  --> '//__FILE__//':12:17-18'//nl//'   |'//nl//'12 | #define FOO(x, y'//nl//'   |                 ^ Missing closing parenthesis in macro definition'//nl//'   |')
         
         errmsg = render(diagnostic_report(LEVEL_ERROR, &
                     message = 'Reserved macro name', &
                     label = label_type('"defined" cannot be used as a macro name', 13, len('defined')), &
                     source = __FILE__), &
                     '#if defined(defined)', 3)
-        EXPECT_STREQ(errmsg, 'error: Reserved macro name'//nl//' --> '//__FILE__//':1:13-20'//nl//'  |'//nl//'3 | #if defined(defined)'//nl//'  |             ^^^^^^^ "defined" cannot be used as a macro name'//nl//'  |')
+        EXPECT_STREQ(errmsg, 'error: Reserved macro name'//nl//' --> '//__FILE__//':3:13-20'//nl//'  |'//nl//'3 | #if defined(defined)'//nl//'  |             ^^^^^^^ "defined" cannot be used as a macro name'//nl//'  |')
         
         errmsg = render(diagnostic_report(LEVEL_WARNING, &
                         message = 'Unknown macro', &
@@ -257,14 +289,14 @@ TESTPROGRAM(test_logging)
                         label = label_type('Filepath should either be delimited by "<...>" or "..."', index('#include myfile.inc', 'myfile.inc'), len('myfile.inc')), &
                         source = __FILE__), &
                         '#include myfile.inc', 5)
-        EXPECT_STREQ(errmsg, 'error: Malformed #include directive'//nl//' --> '//__FILE__//':1:10-20'//nl//'  |'//nl//'5 | #include myfile.inc'//nl//'  |          ^^^^^^^^^^ Filepath should either be delimited by "<...>" or "..."'//nl//'  |')
+        EXPECT_STREQ(errmsg, 'error: Malformed #include directive'//nl//' --> '//__FILE__//':5:10-20'//nl//'  |'//nl//'5 | #include myfile.inc'//nl//'  |          ^^^^^^^^^^ Filepath should either be delimited by "<...>" or "..."'//nl//'  |')
     
         errmsg = render(diagnostic_report(LEVEL_ERROR, &
                         message = 'File not found', &
                         label = label_type('Cannot find include file myfile.inc', index('#include <myfile.inc>', 'myfile.inc'), len('myfile.inc')), &
                         source = __FILE__), &
                         '#include <myfile.inc>', 12)
-        EXPECT_STREQ(errmsg, 'error: File not found'//nl//'  --> '//__FILE__//':1:11-21'//nl//'   |'//nl//'12 | #include <myfile.inc>'//nl//'   |           ^^^^^^^^^^ Cannot find include file myfile.inc'//nl//'   |')
+        EXPECT_STREQ(errmsg, 'error: File not found'//nl//'  --> '//__FILE__//':12:11-21'//nl//'   |'//nl//'12 | #include <myfile.inc>'//nl//'   |           ^^^^^^^^^^ Cannot find include file myfile.inc'//nl//'   |')
 
         !macro
         errmsg = render(diagnostic_report(LEVEL_ERROR, &
@@ -286,14 +318,14 @@ TESTPROGRAM(test_logging)
                         label=label_type('No token before ##', 1, 2), &
                         source=__FILE__), &
                         '## TEST', 3)
-        EXPECT_STREQ(errmsg, 'error: Syntax error'//nl//' --> '//__FILE__//':1:1-3'//nl//'  |'//nl//'3 | ## TEST'//nl//'  | ^^ No token before ##'//nl//'  |')
+        EXPECT_STREQ(errmsg, 'error: Syntax error'//nl//' --> '//__FILE__//':3:1-3'//nl//'  |'//nl//'3 | ## TEST'//nl//'  | ^^ No token before ##'//nl//'  |')
         
         errmsg = render(diagnostic_report(LEVEL_ERROR, &
                         message='Failed macro expansion', &
                         label=label_type('Circular macro detected', index('#define FOO FOO', 'FOO'), len('FOO')), &
                         source=__FILE__), &
                         '#define FOO FOO', 3)
-        EXPECT_STREQ(errmsg, 'error: Failed macro expansion'//nl//' --> '//__FILE__//':1:9-12'//nl//'  |'//nl//'3 | #define FOO FOO'//nl//'  |         ^^^ Circular macro detected'//nl//'  |')
+        EXPECT_STREQ(errmsg, 'error: Failed macro expansion'//nl//' --> '//__FILE__//':3:9-12'//nl//'  |'//nl//'3 | #define FOO FOO'//nl//'  |         ^^^ Circular macro detected'//nl//'  |')
         
         !operator
         

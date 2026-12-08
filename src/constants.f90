@@ -103,10 +103,8 @@ module fpx_constants
     !! @ingroup group_constants
     integer, parameter, public :: MAX_FOR_DEPTH = 50
 
-    !> Maximum number of tokens generated during tokenization. 
-    !! 
-    !! This value bounds the temporary token buffers used by 
-    !! expression parsing and macro processing. 
+    !> Initial capacity of the token buffer used to tokenize `#if`
+    !! expressions. The buffer grows as needed, so this is not a limit.
     !! 
     !! @ingroup group_constants
     integer, parameter, public :: MAX_TOKENS = 100

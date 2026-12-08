@@ -550,8 +550,12 @@ contains
                 call handle_error(ctx, macros, 'error')
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'include') .and. active) then
                 call handle_include(ctx, ounit, preprocess_unit, macros, 'include')
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'line')) then
+            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'line') .and. active) then
+                ! #line sets the number of the next line and, optionally, the
+                ! file name, for __LINE__, __FILE__ and diagnostics.
                 call handle_line(ctx, 'line')
+                linenum = ctx%line
+                filepath = ctx%path
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'ifdef')) then
                 call handle_ifdef(ctx, macros, 'ifdef')
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'ifndef')) then
@@ -586,7 +590,7 @@ contains
 
     !> Name of a source file as shown by `__FILE__` and in diagnostics: the
     !! path relative to the current directory when the file is below it, and
-    !! the path as given otherwise.
+    !! the path as given otherwise (without a leading `./`).
     !!
     !! @param[in] filepath Path of the file
     !! @return             Display name
@@ -600,6 +604,11 @@ contains
         integer :: n, i
 
         res = trim(filepath)
+        ! A path relative to the current directory is shown without './'
+        do while (len(res) > 2)
+            if (res(1:2) /= './' .and. res(1:2) /= '.\') exit
+            res = res(3:)
+        end do
         dir = cwd()
         n = len(dir)
         if (n == 0 .or. len(res) <= n + 1) return

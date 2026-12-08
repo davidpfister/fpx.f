@@ -182,13 +182,8 @@ contains
 
             if (.not. in_word) then
                 ntokens = ntokens + 1
-                if (ntokens > MAX_TOKENS) then
-                    call printf(render(diagnostic_report(LEVEL_ERROR, &
-                            message='The maximum number of tokens has been reached', &
-                            label=label_type('Too many tokens in expression.', 1, 1)), &
-                            expr))
-                    return
-                end if
+                ! The buffer grows as needed: an expression has no token limit.
+                if (ntokens > size(tokens)) call grow(tokens)
                 in_word = .true.
             end if
 
@@ -307,6 +302,20 @@ contains
                 in_word = .false.
             end if
         end do
+    end subroutine
+
+    !> Double the capacity of a token buffer, keeping its content.
+    !! @param[inout] tokens Token buffer
+    !!
+    !! @ingroup group_token
+    subroutine grow(tokens)
+        type(token), allocatable, intent(inout) :: tokens(:)
+        !private
+        type(token), allocatable :: tmp(:)
+
+        allocate(tmp(2 * size(tokens)))
+        tmp(:size(tokens)) = tokens
+        call move_alloc(tmp, tokens)
     end subroutine
 
     !> Tests whether a single character is a decimal digit ('0'-'9').

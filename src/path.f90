@@ -353,11 +353,19 @@ contains
     !> Splits a path into head (directory) and tail (basename) components.
     !! Special cases:
     !! - Empty paths return ('.','')
-    !! - Root directories return ('/','')
+    !! - A file name without directory returns ('.', name)
+    !! - Root directories return the root and '' ('/' or 'C:\')
     !! - Trailing separators are ignored
+    !! On Windows both '/' and '\' are separators.
     !! @param[in]  filepath  Input path
-    !! @param[out] head      Directory part (includes trailing separator when appropriate)
+    !! @param[out] head      Directory part (without trailing separator, except for a root)
     !! @param[out] tail      Base name part
+    !!
+    !! @code{.f90}
+    !!    call split_path('inc/hdr.inc', head, tail)  ! 'inc', 'hdr.inc'
+    !!    call split_path('main.F90', head, tail)     ! '.', 'main.F90'
+    !!    call split_path('/file.txt', head, tail)    ! '/', 'file.txt'
+    !! @endcode
     !!
     !! @ingroup group_path
     pure subroutine split_path(filepath, head, tail)
@@ -366,49 +374,60 @@ contains
         character(:), allocatable, intent(out)  :: tail
         !private
         character(:), allocatable :: temp
-        integer :: i, ipoint, isep
+        integer :: i
+#ifdef _WIN32
+        character(*), parameter :: seps = '/\'
+#else
+        character(*), parameter :: seps = '/'
+#endif
 
-        ! Empty string, return (.,'')
-        if (len_trim(filepath) == 0) then
+        temp = trim(adjustl(filepath))
+        if (len(temp) == 0) then
             head = '.'; tail = ''
             return
         end if
 
-        ! Remove trailing path separators
-        temp = trim(adjustl(filepath))
-        if (temp(len(temp):len(temp)) == separator) then
-            temp = trim(temp(:len(temp) - 1))
-        else
-            ipoint = index(filepath, '.', back=.true.)
-            isep = index(filepath, separator, back=.true.)
-            if (ipoint > isep .and. isep > 0) then
-                temp = trim(temp(:isep - 1))
-            end if
+        ! Remove trailing separators, but keep a root
+        do while (len(temp) > 1)
+            if (scan(temp(len(temp):), seps) == 0) exit
+            temp = temp(:len(temp) - 1)
+        end do
+        if (scan(temp, seps) == 1 .and. len(temp) == 1) then
+            head = temp; tail = ''
+            return
         end if
-
-        if (len_trim(temp) == 0) then
-            head = separator
-            tail = ''
+        if (is_drive(temp)) then
+            head = temp // separator; tail = ''
             return
         end if
 
-        i = len(temp) - index(temp, separator, back=.true.) + 1
-
-        ! if no `pathsep`, then it probably was a root dir like `C:\`
+        i = scan(temp, seps, back=.true.)
         if (i == 0) then
-            head = temp // separator
-            tail = ''
+            head = '.'; tail = temp
             return
         end if
 
-        head = temp(:len(temp) - i)
-
-        ! child of a root directory
-        if (index(temp, separator, back=.true.) == 0) then
-            head = head // separator
+        tail = temp(i + 1:)
+        head = temp(:i - 1)
+        do while (len(head) > 1)
+            if (scan(head(len(head):), seps) == 0) exit
+            head = head(:len(head) - 1)
+        end do
+        if (len(head) == 0) then
+            head = temp(i:i)                ! child of the root: '/file'
+        else if (is_drive(head)) then
+            head = head // temp(i:i)        ! child of a drive root: 'C:\file'
         end if
-
-        tail = temp(len(temp) - i + 2:)
+    contains
+        pure logical function is_drive(str)
+            character(*), intent(in) :: str
+#ifdef _WIN32
+            is_drive = len(str) == 2
+            if (is_drive) is_drive = str(2:2) == ':' .and. verify(str(1:1), alphabet) == 0
+#else
+            is_drive = .false.
+#endif
+        end function
     end subroutine
 
     !> Returns the current working directory as a deferred-length character string.

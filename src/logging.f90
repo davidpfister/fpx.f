@@ -695,8 +695,9 @@ contains
         end do
 
         if (present(source)) then
+            ! Line in the file: the snippet starts at line iline.
             res = render_source(source, offset) // ':' // &
-                    to_string(labels(i)%line) // ':' // &
+                    to_string(iline + labels(i)%line - 1) // ':' // &
                     to_string(labels(i)%first) // '-' // to_string(labels(i)%finish) // NL // &
                     repeat(' ', offset + 1) // colorize('|', foreground='blue')
         else

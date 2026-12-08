@@ -1,0 +1,8 @@
+! Regression test for B22, B30, B52 and B53
+many_tokens = 1
+after_error = 1
+outer = 1
+inner = 1
+line = 100
+file = "renamed.F90"
+next_line = 105

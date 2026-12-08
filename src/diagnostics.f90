@@ -13,7 +13,8 @@
 !! Supported directives:
 !!
 !! - `#error`
-!!   Emits a fatal diagnostic and immediately terminates preprocessing.
+!!   Emits an error diagnostic. Preprocessing continues, as in C, but the
+!!   error is counted, so the command-line tool exits with a failure status.
 !!
 !! - `#warning`
 !!   Emits a non-fatal diagnostic message while allowing preprocessing to
@@ -86,11 +87,13 @@ contains
 
     !> Process a `#error` directive.
     !!
-    !! Extracts the message following the directive keyword and immediately
-    !! terminates preprocessing using an `error stop` statement.
+    !! Extracts the message following the directive keyword and reports it as
+    !! an error diagnostic (standard error, counted in `error_count`).
+    !! Preprocessing goes on, as in C: the library never stops the program
+    !! that embeds it, and the caller decides what to do with the error.
     !!
-    !! This directive is intended for unrecoverable situations such as
-    !! unsupported targets, invalid configurations, or missing prerequisites.
+    !! This directive is intended for situations such as unsupported targets,
+    !! invalid configurations, or missing prerequisites.
     !!
     !! @param[in]    ctx
     !!   Source context containing the complete `#error` directive.
@@ -108,7 +111,10 @@ contains
         integer :: pos
 
         pos = index(lowercase(ctx%content), token) + len(token)
-        error stop trim(adjustl(ctx%content(pos + 1:)))
+        call printf(render(diagnostic_report(LEVEL_ERROR, &
+                message=trim(adjustl(ctx%content(pos:))), &
+                source=trim(ctx%path)), &
+                ctx%content, ctx%line))
     end subroutine
 
     !> Process a `#warning` directive.
