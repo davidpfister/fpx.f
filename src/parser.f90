@@ -156,6 +156,7 @@ module fpx_parser
     character(MAX_LINE_LEN)   :: continued_line         !< Raw and continued input line
     integer :: iline                                    !< Current line number position
     integer :: icontinuation                            !< Continuation position
+    character(*), parameter :: IDENT_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_' !< Name characters
 
 contains
 
@@ -170,31 +171,24 @@ contains
         character(*), intent(in)            :: filepath
         character(*), intent(in), optional  :: outputfile
         !private
-        integer :: iunit, ierr, n, ounit
-        character(len=1, kind=c_char) :: buf(256)
+        integer :: iunit, ierr, ounit
 
         call reset_diagnostics()
         open(newunit=iunit, file=filepath, status='old', action='read', iostat=ierr)
-
         if (ierr /= 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Error opening input file: ' // trim(filepath), &
-                    source=name), &
+                    source=trim(filepath)), &
                     ''))
             return
-        else
-            if (c_associated(getcwd_c(buf, size(buf, kind=c_size_t)))) then
-                n = findloc(buf, achar(0), 1)
-                name = filepath(n + 1:)
-            end if
         end if
 
         if (present(outputfile)) then
             open(newunit=ounit, file=outputfile, status='replace', action='write', iostat=ierr)
             if (ierr /= 0) then
                 call printf(render(diagnostic_report(LEVEL_ERROR, &
-                        message='Error opening input file: ' // trim(outputfile), &
-                        source=name), &
+                        message='Error opening output file: ' // trim(outputfile), &
+                        source=trim(outputfile)), &
                         ''))
                 close(iunit)
                 return
@@ -203,12 +197,13 @@ contains
             ounit = stdout
         end if
 
-        call preprocess(iunit, ounit)
-        if (iunit /= stdin) close(iunit)
+        call preprocess_unit_to_unit(iunit, ounit, filepath)
+        close(iunit)
         if (ounit /= stdout) close(ounit)
     end subroutine
 
     !> Preprocess from an already-open input unit and write to a file
+    !! The input unit belongs to the caller and is left open.
     !! @param[in] iunit Input unit (must already be open for reading)
     !! @param[in] ofile Output filename
     !!
@@ -220,26 +215,21 @@ contains
         integer :: ierr, ounit
 
         call reset_diagnostics()
-        if (iunit /= stdin) then
-            inquire(unit = iunit, name=name)
-        end if
-
         open(newunit=ounit, file=ofile, status='replace', action='write', iostat=ierr)
         if (ierr /= 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
-                    message='Error opening input file: ' // trim(ofile), &
-                    source=name), &
+                    message='Error opening output file: ' // trim(ofile), &
+                    source=trim(ofile)), &
                     ''))
-            close(iunit)
             return
         end if
 
         call preprocess(iunit, ounit)
-        if (iunit /= stdin) close(iunit)
-        if (ounit /= stdout) close(ounit)
+        close(ounit)
     end subroutine
 
     !> Preprocess a file and write to an already-open output unit
+    !! The output unit belongs to the caller and is left open.
     !! @param[in] ifile Input filename
     !! @param[in] ounit Output unit (already open for writing)
     !!
@@ -248,27 +238,20 @@ contains
         character(*), intent(in)    :: ifile
         integer, intent(in)         :: ounit
         !private
-        integer :: iunit, ierr, n
-        character(len=1, kind=c_char) :: buf(256)
+        integer :: iunit, ierr
 
         call reset_diagnostics()
         open(newunit=iunit, file=ifile, status='old', action='read', iostat=ierr)
         if (ierr /= 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Error opening input file: ' // trim(ifile), &
-                    source=name), &
+                    source=trim(ifile)), &
                     ''))
             return
-        else
-            if (c_associated(getcwd_c(buf, size(buf, kind=c_size_t)))) then
-                n = findloc(buf, achar(0), 1)
-                name = ifile(n + 1:)
-            end if
         end if
 
-        call preprocess(iunit, ounit)
-        if (iunit /= stdin) close(iunit)
-        if (ounit /= stdout) close(ounit)
+        call preprocess_unit_to_unit(iunit, ounit, ifile)
+        close(iunit)
     end subroutine
 
     !> Core preprocessing routine: read from iunit, write to ounit
@@ -279,17 +262,31 @@ contains
     !! preprocessing sessions remain isolated while preserving
     !! command-line definitions.
     !!
-    !! @param[in] iunit Input unit
-    !! @param[in] ounit Output unit
+    !! Both units belong to the caller and are left open.
+    !!
+    !! @param[in] iunit    Input unit
+    !! @param[in] ounit    Output unit
+    !! @param[in] filepath (optional) Path the input was opened with, used for
+    !!                     `__FILE__` and diagnostics. By default it is asked
+    !!                     from the unit (`<stdin>` for standard input).
     !!
     !! @ingroup group_parser
-    subroutine preprocess_unit_to_unit(iunit, ounit)
+    subroutine preprocess_unit_to_unit(iunit, ounit, filepath)
         integer, intent(in) :: iunit
         integer, intent(in) :: ounit
+        character(*), intent(in), optional :: filepath
         !private
         type(macro), allocatable :: macros(:)
 
         call reset_diagnostics()
+        if (present(filepath)) then
+            name = source_name(filepath)
+        else if (iunit == stdin) then
+            name = '<stdin>'
+        else
+            inquire(unit=iunit, name=name)
+            name = source_name(name)
+        end if
         if (.not. allocated(global%macros)) allocate(global%macros(0))
         allocate(macros(size_of(global%macros)), source=global%macros)
         if (.not. allocated(global%undef)) allocate(global%undef(0))
@@ -335,6 +332,18 @@ contains
         logical, intent(in)                     :: from_include
         !private
         integer :: ierr, n
+        character(len(name)) :: parent_name
+        integer :: parent_line
+        logical :: double_bs
+
+        ! An included file has its own name and line numbers (__FILE__,
+        ! __LINE__, diagnostics, and the directory of its own #include).
+        if (from_include) then
+            parent_name = name; parent_line = iline
+            inquire(unit=iunit, name=name)
+            name = source_name(name)
+            iline = 0
+        end if
 
         do
             if (global%interactive) write(*, '(/a)', advance='no') ' [in]  '  ! Command line prompt
@@ -348,9 +357,20 @@ contains
                 if (ierr == iostat_end .and. from_include) f_continue = tail(tmp) == '&'
                 exit
             end if
-            if (.not. from_include) iline = iline + 1
+            iline = iline + 1
 
             if (c_continue) then
+                ! The backslash-newline is removed and the leading blanks of the
+                ! next line are dropped, but blanks that separate two names or
+                ! numbers become one space, so that they are not glued into a
+                ! single token (a\ then '   b' gives 'a b', not 'ab').
+                if (icontinuation > 0 .and. len_trim(line) > 0 .and. verify(line(1:1), ' ' // achar(9)) == 0) then
+                    if (verify(continued_line(icontinuation:icontinuation), IDENT_CHARS) == 0 .and. &
+                            verify(head(adjustl(line)), IDENT_CHARS) == 0) then
+                        continued_line = continued_line(:icontinuation) // ' '
+                        icontinuation = icontinuation + 1
+                    end if
+                end if
                 continued_line = continued_line(:icontinuation) // trim(adjustl(line))
             else
                 continued_line = trim(adjustl(line))
@@ -360,7 +380,9 @@ contains
             ! Check for line continuation with '\'
             if (verify(continued_line(n:n), '\') == 0) then
                 ! Check for line break with '\\'
-                if (continued_line(len_trim(continued_line) - 1:len_trim(continued_line)) == '\\' .and. global%line_break) then
+                double_bs = .false.
+                if (n >= 2) double_bs = continued_line(n - 1:n) == '\\'
+                if (double_bs .and. global%line_break) then
                     c_continue = .true.
                     continued_line = continued_line(:len_trim(continued_line) - 2) // new_line('A')  ! Strip '\\'
                     icontinuation = len_trim(continued_line)
@@ -440,6 +462,10 @@ contains
                     source=name), &
                     trim(line), iline))
         end if
+        if (from_include) then
+            name = parent_name; iline = parent_line
+            return
+        end if
         if (cond_depth > 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Unclosed conditional block at end of file', &
@@ -503,12 +529,14 @@ contains
         if (head(trimmed_line) == '#') then
             if (len(trimmed_line) == 1) then
                 return  !null directive
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'for')) then
+            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'for') .and. global%support_forloop .and. active) then
+                ! Loops only run in active blocks, and not at all when they are
+                ! disabled (--std): #for is then an unknown directive.
                 in_loop_directive = .true.
-                if (global%support_forloop) call handle_for(ctx, macros, 'for')
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'endfor')) then
+                call handle_for(ctx, macros, 'for')
+            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'endfor') .and. global%support_forloop .and. active) then
                 in_loop_directive = .false.
-                if (global%support_forloop) call handle_endfor(ctx, ounit, c_funloc(process_line), macros, 'endfor')
+                call handle_endfor(ctx, ounit, c_funloc(process_line), macros, 'endfor')
                 in_loop_directive = is_in_forloop()
             else if (in_loop_directive) then
                 rst = trimmed_line
@@ -554,6 +582,37 @@ contains
                         final=at_end_of_file .or. global%disable_continuation))
             end if
         end if
+    end function
+
+    !> Name of a source file as shown by `__FILE__` and in diagnostics: the
+    !! path relative to the current directory when the file is below it, and
+    !! the path as given otherwise.
+    !!
+    !! @param[in] filepath Path of the file
+    !! @return             Display name
+    !!
+    !! @ingroup group_parser
+    function source_name(filepath) result(res)
+        character(*), intent(in)  :: filepath
+        character(:), allocatable :: res
+        !private
+        character(:), allocatable :: dir, prefix
+        integer :: n, i
+
+        res = trim(filepath)
+        dir = cwd()
+        n = len(dir)
+        if (n == 0 .or. len(res) <= n + 1) return
+        if (verify(res(n + 1:n + 1), '/\') /= 0) return
+        prefix = res(:n)
+        do i = 1, n
+            if (prefix(i:i) == '/') prefix(i:i) = '\'
+            if (dir(i:i) == '/') dir(i:i) = '\'
+        end do
+#ifdef _WIN32
+        prefix = lowercase(prefix); dir = lowercase(dir)
+#endif
+        if (prefix == dir) res = res(n + 2:)
     end function
 
     !> Remove the C block comments from a line.

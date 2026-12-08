@@ -132,6 +132,78 @@ TESTPROGRAM(test_logging)
         close(u, status='delete')
     END_TEST
 
+    ! Regression test for B29, B33 and B44 (src/parser.f90): units passed by
+    ! the caller stay open, a failure to open the output file is reported as
+    ! such, and #for is not run when loops are disabled.
+    TEST('test_parser_api')
+        use fpx_logging
+        use fpx_parser, only: preprocess, global
+        use, intrinsic :: iso_fortran_env, only: error_unit
+
+        character(256) :: line
+        integer :: u, uin, ios
+        logical :: opened, verbose_saved, forloop_saved
+
+        open(newunit=u, file='parser_api.F90', status='replace', action='write')
+        write(u, '(A)') 'kept = 1'
+        close(u)
+
+        ! B29: preprocess(file, unit) leaves the caller's output unit open
+        open(newunit=u, file='parser_api.out', status='replace', action='write')
+        call preprocess('parser_api.F90', u)
+        inquire(unit=u, opened=opened)
+        EXPECT_TRUE(opened)
+        write(u, '(A)', iostat=ios) 'written after'
+        EXPECT_EQ(ios, 0)
+        close(u, status='delete')
+
+        ! B29: preprocess(unit, file) leaves the caller's input unit open
+        open(newunit=uin, file='parser_api.F90', status='old', action='read')
+        call preprocess(uin, 'parser_api.out')
+        inquire(unit=uin, opened=opened)
+        EXPECT_TRUE(opened)
+        rewind(uin)
+        read(uin, '(A)', iostat=ios) line
+        EXPECT_EQ(ios, 0)
+        EXPECT_STREQ(trim(line), 'kept = 1')
+        close(uin)
+
+        ! B44: the output file is named as such in the error
+        open(newunit=u, status='scratch', action='readwrite')
+        diagnostic_unit = u
+        nocolor = .true.
+        call preprocess('parser_api.F90', 'no_such_dir/parser_api.out')
+        diagnostic_unit = error_unit
+        EXPECT_EQ(error_count, 1)
+        rewind(u)
+        read(u, '(A)', iostat=ios) line
+        EXPECT_STREQ(trim(line), 'error: Error opening output file: no_such_dir/parser_api.out')
+        close(u)
+
+        ! B33: with loops disabled, #for is an unknown directive and the
+        ! directives after it are still handled
+        open(newunit=u, file='parser_api.F90', status='replace', action='write')
+        write(u, '(A)') '#for i in [1,2]'
+        write(u, '(A)') '#define Z 2'
+        write(u, '(A)') 'z = Z'
+        close(u)
+        forloop_saved = global%support_forloop
+        verbose_saved = verbose
+        global%support_forloop = .false.
+        verbose = .false.
+        call preprocess('parser_api.F90', 'parser_api.out')
+        global%support_forloop = forloop_saved
+        verbose = verbose_saved
+        open(newunit=u, file='parser_api.out', status='old', action='read')
+        read(u, '(A)', iostat=ios) line
+        EXPECT_STREQ(trim(line), 'z = 2')
+        read(u, '(A)', iostat=ios) line
+        EXPECT_NE(ios, 0)
+        close(u, status='delete')
+        open(newunit=u, file='parser_api.F90', status='old')
+        close(u, status='delete')
+    END_TEST
+
     TEST('test_logging')
         use fpx_logging
 

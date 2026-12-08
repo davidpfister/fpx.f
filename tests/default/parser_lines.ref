@@ -1,0 +1,10 @@
+! Regression test for B21, B28, B32, B33 and B40 (src/parser.f90)
+a = 1
+b = 2
+x = a b
+z = ef
+file = "parser_lines.F90"
+inc_line = 1
+inc_file = "parser_lines.inc"
+line = 12
+after_loop = 1
