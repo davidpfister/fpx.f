@@ -168,12 +168,20 @@ module fpx_conditional
     end type
 
     !> @brief Global stack of conditional states (depth-limited)
+    !! Entry `k + 1` holds nesting level `k`; entry 1 is the top level.
     !! @ingroup group_conditional
-    type(cond_state), public :: cond_stack(MAX_COND_DEPTH)
+    type(cond_state), public :: cond_stack(MAX_COND_DEPTH + 1)
 
     !> @brief Current nesting depth of conditional directives (0 = outside any #if)
     !! @ingroup group_conditional
     integer, public :: cond_depth = 0
+
+    !> @brief Number of conditional levels opened beyond `MAX_COND_DEPTH`
+    !! They are not on the stack: their content is inactive, their `#elif`
+    !! and `#else` are ignored, and their `#endif` only closes them, so that
+    !! the stack stays balanced.
+    !! @ingroup group_conditional
+    integer, public :: cond_overflow = 0
 
 contains
 
@@ -193,7 +201,8 @@ contains
     !! @ingroup group_conditional
     logical function is_active() result(res)
         integer :: i
-        res = .true.
+        res = cond_overflow == 0
+        if (.not. res) return
         do i = 1, cond_depth + 1
             if (.not. cond_stack(i)%active) then
                 res = .false.
@@ -219,13 +228,7 @@ contains
         logical :: result, parent_active
         integer :: pos
 
-        if (cond_depth + 1 > MAX_COND_DEPTH) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
-                    message='Conditional nesting too deep', &
-                    source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
-            return
-        end if
+        if (too_deep(ctx)) return
 
         ! Inside a skipped block the expression is not evaluated (as in C),
         ! so it can neither fail nor matter.
@@ -256,13 +259,7 @@ contains
         logical :: defined, parent_active
         integer :: pos
 
-        if (cond_depth + 1 > MAX_COND_DEPTH) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
-                    message='Conditional nesting too deep', &
-                    source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
-            return
-        end if
+        if (too_deep(ctx)) return
 
         pos = index(lowercase(ctx%content), token) + len(token)
         name = trim(adjustl(ctx%content(pos:)))
@@ -288,13 +285,7 @@ contains
         logical :: defined, parent_active
         integer :: pos
 
-        if (cond_depth + 1 > MAX_COND_DEPTH) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
-                    message='Conditional nesting too deep', &
-                    source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
-            return
-        end if
+        if (too_deep(ctx)) return
 
         pos = index(lowercase(ctx%content), token) + len(token)
         name = trim(adjustl(ctx%content(pos:)))
@@ -321,6 +312,7 @@ contains
         logical :: result, parent_active
         integer :: pos
 
+        if (cond_overflow > 0) return
         if (cond_depth == 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
@@ -362,6 +354,7 @@ contains
         logical :: defined, parent_active
         integer :: pos
 
+        if (cond_overflow > 0) return
         if (cond_depth == 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
@@ -398,6 +391,7 @@ contains
         logical :: defined, parent_active
         integer :: pos
 
+        if (cond_overflow > 0) return
         if (cond_depth == 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
@@ -429,6 +423,7 @@ contains
         !private
         logical :: parent_active
 
+        if (cond_overflow > 0) return
         if (cond_depth == 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
@@ -455,6 +450,10 @@ contains
     subroutine handle_endif(ctx)
         type(context), intent(in) :: ctx
 
+        if (cond_overflow > 0) then
+            cond_overflow = cond_overflow - 1
+            return
+        end if
         if (cond_depth == 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
@@ -465,5 +464,29 @@ contains
         end if
         cond_depth = cond_depth - 1
     end subroutine
+
+    !> Check whether a new conditional level would exceed `MAX_COND_DEPTH`.
+    !!
+    !! If so, the level is counted in @ref cond_overflow instead of being
+    !! pushed, and the error is reported for the first such level only.
+    !!
+    !! @param[in] ctx Context of the opening directive
+    !! @return        `.true.` if the level is not pushed on the stack
+    !!
+    !! @ingroup group_conditional
+    logical function too_deep(ctx) result(res)
+        type(context), intent(in) :: ctx
+
+        res = cond_overflow > 0 .or. cond_depth >= MAX_COND_DEPTH
+        if (.not. res) return
+        if (cond_overflow == 0) then
+            call printf(render(diagnostic_report(LEVEL_ERROR, &
+                    message='Conditional nesting too deep', &
+                    label=label_type('More than the maximum nesting depth', 1, len_trim(ctx%content)), &
+                    source=trim(ctx%path)), &
+                    ctx%content, ctx%line))
+        end if
+        cond_overflow = cond_overflow + 1
+    end function
 
 end module

@@ -1,0 +1,9 @@
+! Regression test for B17 and B18: MAX_COND_DEPTH (50) nested levels are
+! allowed; deeper levels are reported once, their content is dropped, and
+! the enclosing levels stay balanced
+deep50 = 1
+after50 = 1
+else50 = 1
+back50 = 1
+level1 = 1
+outside = 1
