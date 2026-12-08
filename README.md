@@ -87,7 +87,7 @@ Unit test rely on the the header file [`assertion.inc`](https://github.com/david
 
 #### Build with fpm
 
-The repo can be build using _fpm_
+The repo can be build using _fpm_ (version 0.13 or later, for the `[features]` table of the manifest)
 ```bash
    fpm build
 ```
@@ -109,6 +109,16 @@ cpp.suffixes = ["F90", "f90"]
 cpp.macros = ["_FPM"]
 ```
 The `_FPM` macro is used to differentiate the build when compiling with _fpm_ or _Visual Studio_. This is mostly present to adapt the hard coded paths that differs in both cases.
+
+`_WIN32` selects the Windows code paths (path separator, `INCLUDE` separator, process API). gfortran does not predefine it, so the manifest defines it on Windows only, through a platform feature that is part of the default profile:
+
+```toml
+[features]
+platform.windows.preprocess.cpp.macros = ["_WIN32"]
+
+[profiles]
+default = ["platform"]
+```
 
 #### Build with Visual Studio 2019
 

@@ -14,7 +14,17 @@ auto-examples = false
 
 [preprocess]
 cpp.suffixes = ["F90", "f90"]
-cpp.macros = ["_WIN32", "_FPM", "_VERSION='1.2.2'"]
+cpp.macros = ["_FPM", "_VERSION='1.2.2'"]
+
+# _WIN32 selects the Windows code paths of the library, the app and the tests
+# (path separator, INCLUDE separator, process API). gfortran does not
+# predefine it, so it is defined here on Windows only; other platforms use
+# the #else branches (requires fpm >= 0.13).
+[features]
+platform.windows.preprocess.cpp.macros = ["_WIN32"]
+
+[profiles]
+default = ["platform"]
 
 [library]
 source-dir = "src"
