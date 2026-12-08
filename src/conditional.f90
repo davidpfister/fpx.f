@@ -227,10 +227,15 @@ contains
             return
         end if
 
-        pos = index(lowercase(ctx%content), token) + len(token)
-        expr = trim(adjustl(ctx%content(pos:)))
-        result = evaluate_expression(expr, macros, ctx)
+        ! Inside a skipped block the expression is not evaluated (as in C),
+        ! so it can neither fail nor matter.
         parent_active = is_active()
+        result = .false.
+        if (parent_active) then
+            pos = index(lowercase(ctx%content), token) + len(token)
+            expr = trim(adjustl(ctx%content(pos:)))
+            result = evaluate_expression(expr, macros, ctx)
+        end if
         cond_depth = cond_depth + 1
         cond_stack(cond_depth + 1)%active = result .and. parent_active
         cond_stack(cond_depth + 1)%has_met = result
@@ -325,10 +330,15 @@ contains
             return
         end if
 
-        pos = index(lowercase(ctx%content), token) + len(token)
-        expr = trim(adjustl(ctx%content(pos:)))
-        result = evaluate_expression(expr, macros, ctx)
         parent_active = cond_depth == 0 .or. cond_stack(cond_depth)%active
+        ! Only evaluated when it can select this branch (as in C): the
+        ! enclosing block is active and no earlier branch was taken.
+        result = .false.
+        if (parent_active .and. .not. cond_stack(cond_depth + 1)%has_met) then
+            pos = index(lowercase(ctx%content), token) + len(token)
+            expr = trim(adjustl(ctx%content(pos:)))
+            result = evaluate_expression(expr, macros, ctx)
+        end if
         if (.not. cond_stack(cond_depth + 1)%has_met) then
             cond_stack(cond_depth + 1)%active = result .and. parent_active
             if (result) cond_stack(cond_depth + 1)%has_met = .true.

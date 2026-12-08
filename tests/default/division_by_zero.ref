@@ -1,0 +1,7 @@
+! Regression test for B11: division by zero in #if does not crash, and
+! expressions that cannot matter are not evaluated (as in C)
+first_branch = 1
+or_short_circuit = 1
+ternary_unselected = 1
+division_by_zero_is_false = 1
+division_ok = 1

@@ -116,6 +116,12 @@ module fpx_operators
 
     implicit none; private
 
+    !> Greater than zero while parsing an operand whose value is not used:
+    !! the right side of `0 && x` or `1 || x`, or the branch of `c ? x : y`
+    !! that is not selected. As in C, such operands are parsed but raise no
+    !! evaluation error (e.g. division by zero).
+    integer :: unevaluated = 0
+
     public :: evaluate_expression, &
             parse_expression
 
@@ -303,7 +309,9 @@ contains
         if (pos <= ntokens .and. tokens(pos)%value == '?') then
             pos = pos + 1
             ! Parse true expression (full expression allowed)
+            if (condition == 0) unevaluated = unevaluated + 1
             true_val = parse_expression(expr, tokens, ntokens, pos, macros, ctx)
+            if (condition == 0) unevaluated = unevaluated - 1
 
             ! Expect ':'
             if (pos > ntokens .or. tokens(pos)%value /= ':') then
@@ -319,7 +327,9 @@ contains
             pos = pos + 1
 
             ! Parse false expression (right-associative)
+            if (condition /= 0) unevaluated = unevaluated + 1
             false_val = parse_conditional(expr, tokens, ntokens, pos, macros, ctx)
+            if (condition /= 0) unevaluated = unevaluated - 1
 
             ! Evaluate condition
             val = merge(true_val, false_val, condition /= 0)
@@ -347,7 +357,7 @@ contains
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
         !private
-        integer :: left
+        integer :: left, right
 
         left = parse_and(expr, tokens, ntokens, pos, macros, ctx)
         if (pos > ntokens) then
@@ -356,7 +366,12 @@ contains
         end if
         do while (pos <= ntokens .and. tokens(pos)%value == '||')
             pos = pos + 1
-            val = merge(1, 0, left /= 0 .or. parse_and(expr, tokens, ntokens, pos, macros, ctx) /= 0)
+            ! The right operand is always parsed (to consume its tokens), in its
+            ! own statement: Fortran may skip a function call inside .or.
+            if (left /= 0) unevaluated = unevaluated + 1
+            right = parse_and(expr, tokens, ntokens, pos, macros, ctx)
+            if (left /= 0) unevaluated = unevaluated - 1
+            val = merge(1, 0, left /= 0 .or. right /= 0)
             left = val
         end do
         val = left
@@ -380,7 +395,7 @@ contains
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
         !private
-        integer :: left
+        integer :: left, right
 
         left = parse_bitwise_or(expr, tokens, ntokens, pos, macros, ctx)
         if (pos > ntokens) then
@@ -389,7 +404,12 @@ contains
         end if
         do while (pos <= ntokens .and. tokens(pos)%value == '&&')
             pos = pos + 1
-            val = merge(1, 0, left /= 0 .and. parse_bitwise_or(expr, tokens, ntokens, pos, macros, ctx) /= 0)
+            ! The right operand is always parsed (to consume its tokens), in its
+            ! own statement: Fortran may skip a function call inside .and.
+            if (left == 0) unevaluated = unevaluated + 1
+            right = parse_bitwise_or(expr, tokens, ntokens, pos, macros, ctx)
+            if (left == 0) unevaluated = unevaluated - 1
+            val = merge(1, 0, left /= 0 .and. right /= 0)
             left = val
         end do
         val = left
@@ -681,7 +701,7 @@ contains
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
         !private
-        integer :: left, right
+        integer :: left, right, k
 
         left = parse_unary(expr, tokens, ntokens, pos, macros, ctx)
         if (pos > ntokens) then
@@ -693,14 +713,24 @@ contains
                 pos = pos + 1
                 right = parse_unary(expr, tokens, ntokens, pos, macros, ctx)
                 val = left * right
-            else if (tokens(pos)%value == '/') then
-                pos = pos + 1
-                right = parse_unary(expr, tokens, ntokens, pos, macros, ctx)
-                val = left / right
             else
+                k = pos
                 pos = pos + 1
                 right = parse_unary(expr, tokens, ntokens, pos, macros, ctx)
-                val = modulo(left, right)
+                if (right == 0) then
+                    if (unevaluated == 0) then
+                        call printf(render(diagnostic_report(LEVEL_ERROR, &
+                                message='Invalid expression', &
+                                label=label_type('Division by zero', tokens(k)%start, 1), &
+                                source=trim(ctx%path)), &
+                                expr, ctx%line))
+                    end if
+                    val = 0
+                else if (tokens(k)%value == '/') then
+                    val = left / right
+                else
+                    val = modulo(left, right)
+                end if
             end if
             left = val
         end do
