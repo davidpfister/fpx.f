@@ -795,9 +795,10 @@ contains
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
         !private
-        integer :: i
-        character(:), allocatable :: expanded
-        logical :: stitch
+        integer :: i, k, q, level
+        character(:), allocatable :: expanded, text
+        logical :: stitch, function_like
+        integer, save :: depth = 0
 
         if (pos > ntokens) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
@@ -813,14 +814,60 @@ contains
             val = strtol(tokens(pos)%value)
             pos = pos + 1
         else if (tokens(pos)%type == 2) then
-            if (is_defined(tokens(pos)%value, macros)) then
-                expanded = expand_macros(tokens(pos)%value, macros, stitch, global%implicit_continuation, &
-                        global%support_dollar_insert, ctx)
-                if (.not. evaluate_expression(expanded, macros, ctx, val)) val = 0
-            else
-                val = 0
+            val = 0
+            if (.not. is_defined(tokens(pos)%value, macros, k)) then
+                pos = pos + 1   ! undefined identifier: 0, as in C
+                return
             end if
-            pos = pos + 1
+
+            function_like = macros(k)%is_variadic
+            if (allocated(macros(k)%params)) function_like = function_like .or. size(macros(k)%params) > 0
+            text = tokens(pos)%value
+            if (function_like) then
+                ! A function-like macro is only invoked when followed by '(':
+                ! expand it together with its argument list.
+                q = 0
+                if (pos < ntokens) then
+                    if (tokens(pos + 1)%value == '(') then
+                        level = 0
+                        do i = pos + 1, ntokens
+                            if (tokens(i)%value == '(') level = level + 1
+                            if (tokens(i)%value == ')') level = level - 1
+                            if (level == 0) then
+                                q = i
+                                exit
+                            end if
+                        end do
+                    end if
+                end if
+                if (q == 0) then
+                    pos = pos + 1   ! name without arguments: plain identifier, 0
+                    return
+                end if
+                text = text // '('
+                do i = pos + 2, q
+                    text = text // ' ' // tokens(i)%value
+                end do
+                pos = q + 1
+            else
+                pos = pos + 1
+            end if
+
+            if (depth >= MAX_DEPTH) then
+                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                        message='Invalid expression', &
+                        label=label_type('Macro expansion too deep', 1, len_trim(expr)), &
+                        source=trim(ctx%path)), &
+                        expr, ctx%line))
+                return
+            end if
+            ! Names left unexpanded because they refer to themselves keep their
+            ! marker, so they are undefined in the rescan below and count as 0.
+            expanded = expand_macros(text, macros, stitch, global%implicit_continuation, &
+                    global%support_dollar_insert, ctx, keep_marks=.true.)
+            depth = depth + 1
+            if (.not. evaluate_expression(expanded, macros, ctx, val)) val = 0
+            depth = depth - 1
         else if (tokens(pos)%value == '(') then
             pos = pos + 1
             val = parse_expression(expr, tokens, ntokens, pos, macros, ctx)

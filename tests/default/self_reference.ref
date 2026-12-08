@@ -1,0 +1,9 @@
+! Regression test for B06-B08: macros that refer to themselves are left
+! unexpanded inside their own expansion (C "painted blue" rule)
+x = CYC_A; y = CYC_B
+z = (foo+1) + (foo+1)
+real(8) :: r
+w = [1]
+fn_macro_in_if = 1
+self_in_if_is_0 = 1
+self_in_expression_is_0 = 1

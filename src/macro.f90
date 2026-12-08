@@ -140,7 +140,13 @@ module fpx_macro
         logical :: is_variadic  !< Indicate whether the macro is variadic or not.
         logical :: is_cyclic    !< Indicates whether the macro has cyclic dependencies or not.
         logical :: active = .true.
+        logical :: expanding = .false. !< Set while the replacement text of the macro is being rescanned.
     end type
+
+    !> Marker put in front of a macro name met again inside its own expansion
+    !! (the C "painted blue" rule). A marked name is never expanded; the marker
+    !! is removed by @ref expand_macros before the text is returned.
+    character(*), parameter :: NOEXPAND = achar(1)
 
     !> Construct a new macro definition.
     !!
@@ -453,26 +459,41 @@ contains
     !!   If .true., ${} macro substitution is supported
     !! @param[in]  ctx  
     !!   Context
+    !! @param[in]  keep_marks
+    !!   (optional) If .true., names that must not be expanded again keep their
+    !!   marker, so that a caller rescanning the result (e.g. `#if`) leaves them
+    !!   alone. Default .false.
     !! @return Line with user-defined macros expanded (predefined tokens untouched)
     !!
     !! @ingroup group_macro
-    function expand_macros(line, macros, stitch, implicit_conti, dollar_insert, ctx) result(expanded)
+    function expand_macros(line, macros, stitch, implicit_conti, dollar_insert, ctx, keep_marks) result(expanded)
         character(*), intent(in)                :: line
         type(macro), allocatable, intent(inout) :: macros(:)
         logical, intent(out)                    :: stitch
         logical, intent(in)                     :: implicit_conti
         logical, intent(in)                     :: dollar_insert
         type(context), intent(in)               :: ctx
+        logical, intent(in), optional           :: keep_marks
         character(:), allocatable               :: expanded
         !private
-        integer :: imacro, paren_level
+        integer :: imacro, paren_level, k
         type(digraph) :: graph
+        logical :: keep
 
         imacro = 0; paren_level = 0
         graph = digraph(size(macros))
         stitch = .false.
+        keep = .false.; if (present(keep_marks)) keep = keep_marks
 
         expanded = expand_macros_internal(line, imacro, macros)
+
+        if (.not. keep) then
+            k = index(expanded, NOEXPAND)
+            do while (k > 0)
+                expanded = expanded(:k - 1) // expanded(k + 1:)
+                k = index(expanded, NOEXPAND)
+            end do
+        end if
 
         if (implicit_conti) then
             stitch = (tail(expanded) == '&') .or. paren_level > 0
@@ -783,24 +804,34 @@ contains
                                         temp = expand_macros_internal(temp, i, macros)  ! Only for nested macros
                                     else
                                         ! A macro met again inside its own expansion is left as it
-                                        ! is, without a diagnostic, as in the C preprocessor.
+                                        ! is, without a diagnostic, as in the C preprocessor. The
+                                        ! marker keeps later rescans of this line from expanding it.
+                                        expanded = expanded(:m_start - 1) // NOEXPAND // expanded(m_start:)
+                                        c = c + 1
                                         cycle
                                     end if
                                     expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
                                 end if
                             end if
                         else
-                            temp = trim(macros(i)%value)
                             m_end = start - 1
-                            call graph%add_edge(imacro, i)
-                            if ((.not. graph%is_circular(i)) .and. (.not. macros(i)%is_cyclic)) then
-                                expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
-                                expanded = expand_macros_internal(expanded, imacro, macros)
-                            else
-                                ! A macro met again inside its own expansion is left as it
-                                ! is, without a diagnostic, as in the C preprocessor.
+                            if (macros(i)%expanding) then
+                                ! Met again inside its own expansion: left as it is, without
+                                ! a diagnostic, as in the C preprocessor. The marker keeps the
+                                ! later rescans of this line from expanding it.
+                                expanded = expanded(:m_start - 1) // NOEXPAND // expanded(m_start:)
+                                c = c + 1
                                 cycle
                             end if
+                            ! Rescan the replacement text on its own while the macro is
+                            ! disabled, then splice it in and rescan the line, so that a
+                            ! function-like macro name produced by the replacement can pick
+                            ! up its arguments from the rest of the line.
+                            macros(i)%expanding = .true.
+                            temp = expand_macros_internal(trim(macros(i)%value), i, macros)
+                            macros(i)%expanding = .false.
+                            expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
+                            expanded = expand_macros_internal(expanded, imacro, macros)
                         end if
                     end if
                 end do
