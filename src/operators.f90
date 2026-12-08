@@ -192,7 +192,7 @@ contains
     !! @return .true. if the expression evaluated successfully to non-zero, .false. otherwise
     !!
     !! @ingroup group_operators
-    logical function evaluate_expression_default(expr, macros, val) result(res)
+    recursive logical function evaluate_expression_default(expr, macros, val) result(res)
         character(*), intent(in)                :: expr
         type(macro), allocatable, intent(inout) :: macros(:)
         integer, intent(out), optional          :: val
@@ -215,7 +215,7 @@ contains
     !! @return .true. if the expression evaluated successfully to non-zero, .false. otherwise
     !!
     !! @ingroup group_operators
-    logical function evaluate_expression_with_context(expr, macros, ctx, val) result(res)
+    recursive logical function evaluate_expression_with_context(expr, macros, ctx, val) result(res)
         character(*), intent(in)                :: expr
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx

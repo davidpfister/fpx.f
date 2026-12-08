@@ -320,7 +320,7 @@ contains
     !! @param[in]    from_include True if called recursively from #include
     !!
     !! @ingroup group_parser
-    subroutine preprocess_unit(iunit, ounit, macros, from_include)
+    recursive subroutine preprocess_unit(iunit, ounit, macros, from_include)
         integer, intent(in)                     :: iunit
         integer, intent(in)                     :: ounit
         type(macro), allocatable, intent(inout) :: macros(:)
