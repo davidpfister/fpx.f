@@ -218,6 +218,7 @@ contains
 
             if (index(temp, '...') > 0) then
                 macros(imacro)%is_variadic = .true.
+                macros(imacro)%is_function = .true.
                 npar = npar - 1
                 if (allocated(macros(imacro)%params)) deallocate(macros(imacro)%params)
                 allocate(macros(imacro)%params(npar))
@@ -238,6 +239,7 @@ contains
                 end do
             else
                 macros(imacro)%is_variadic = .false.
+                macros(imacro)%is_function = .true.
                 if (allocated(macros(imacro)%params)) deallocate(macros(imacro)%params)
                 allocate(macros(imacro)%params(npar))
                 pos = 1

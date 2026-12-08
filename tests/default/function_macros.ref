@@ -1,0 +1,20 @@
+! Regression test for B19, B23-B27 and B49: function-like macro calls
+! #undef next to two macros that refer to each other (B19)
+cyclic = A
+! Function-like macro without parameters (B23)
+x = 42
+f_in_if = 1
+! An argument is not substituted again by a later parameter (B24)
+y = b+1
+! Commas and parentheses inside string arguments (B25)
+z = "p,q" // 'r,(s'
+! Text after __VA_ARGS__) is kept (B26)
+w = f(1, 2) + g()
+! __VA_OPT__ without __VA_ARGS__, and with nested parentheses (B27)
+v1 = f(1 0)
+v2 = f(1, 0)
+o1 = h()
+o2 = h((3))
+! Macros after string literals (B49)
+s = "x" // a "x x" b
+q = "q" // 3

@@ -850,8 +850,7 @@ contains
                 return
             end if
 
-            function_like = macros(k)%is_variadic
-            if (allocated(macros(k)%params)) function_like = function_like .or. size(macros(k)%params) > 0
+            function_like = macros(k)%is_function
             text = tokens(pos)%value
             if (function_like) then
                 ! A function-like macro is only invoked when followed by '(':

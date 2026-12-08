@@ -138,6 +138,7 @@ module fpx_macro
         character(:), allocatable :: value  !< Value of the macro
         type(string), allocatable :: params(:)  !< List of parameter for function like macros
         logical :: is_variadic  !< Indicate whether the macro is variadic or not.
+        logical :: is_function = .false. !< Function-like macro (`#define F(...)`), even without parameters.
         logical :: is_cyclic    !< Indicates whether the macro has cyclic dependencies or not.
         logical :: active = .true.
         logical :: expanding = .false. !< Set while the replacement text of the macro is being rescanned.
@@ -514,9 +515,9 @@ contains
             integer :: c, i, j, k, n, pos, start, arg_start, nargs
             integer :: m_start, m_end, token1_start, token2_stop
             logical :: isopened, found
-            character :: quote
+            character :: quote, aquote
             integer, allocatable :: indexes(:)
-            logical :: exists, ok, hasfunc
+            logical :: exists, hasfunc
 
             expanded = line
             if (size(macros) == 0) return
@@ -525,6 +526,7 @@ contains
             do i = 1, size(macros)
                 n = len_trim(macros(i)); if (n == 0) cycle
                 c = 0
+                isopened = .false.  ! each macro scans the line from its start
                 do while (c < len_trim(expanded))
                     c = c + 1
                     if (expanded(c:c) == '"' .or. expanded(c:c) == "'") then
@@ -590,26 +592,38 @@ contains
                         c = c + n - 1
                         m_start = pos
                         start = pos + n
-                        ok = allocated(macros(i)%params); if (ok) ok = size(macros(i)%params) > 0
-                        if (ok .or. macros(i)%is_variadic) then
+                        if (macros(i)%is_function) then
                             if (start <= len(expanded)) then
                                 if (expanded(start:start) == '(') then
                                     paren_level = 1
                                     arg_start = start + 1
                                     nargs = 0
+                                    aquote = ' '
                                     j = arg_start
                                     do while (j <= len(expanded) .and. paren_level > 0)
-                                        if (expanded(j:j) == '(') paren_level = paren_level + 1
-                                        if (expanded(j:j) == ')') paren_level = paren_level - 1
-                                        if (paren_level == 1 .and. expanded(j:j) == ',' .or. paren_level == 0) then
-                                            if (nargs < MAX_PARAMS) then
-                                                nargs = nargs + 1
-                                                arg_values(nargs) = trim(adjustl(expanded(arg_start:j - 1)))
-                                                arg_start = j + 1
+                                        ! Parentheses and commas inside a string literal
+                                        ! do not delimit arguments.
+                                        if (aquote /= ' ') then
+                                            if (expanded(j:j) == aquote) aquote = ' '
+                                        else if (expanded(j:j) == '"' .or. expanded(j:j) == "'") then
+                                            aquote = expanded(j:j)
+                                        else
+                                            if (expanded(j:j) == '(') paren_level = paren_level + 1
+                                            if (expanded(j:j) == ')') paren_level = paren_level - 1
+                                            if (paren_level == 1 .and. expanded(j:j) == ',' .or. paren_level == 0) then
+                                                if (nargs < MAX_PARAMS) then
+                                                    nargs = nargs + 1
+                                                    arg_values(nargs) = trim(adjustl(expanded(arg_start:j - 1)))
+                                                    arg_start = j + 1
+                                                end if
                                             end if
                                         end if
                                         j = j + 1
                                     end do
+                                    ! F() passes no argument to a macro without parameters
+                                    if (nargs == 1 .and. size(macros(i)%params) == 0 .and. .not. macros(i)%is_variadic) then
+                                        if (len(arg_values(1)%chars) == 0) nargs = 0
+                                    end if
                                     m_end = j - 1
                                     args_str = expanded(start:m_end)
                                     temp = trim(macros(i)%value)
@@ -642,69 +656,63 @@ contains
                                         cycle
                                     end if
 
-                                    ! Substitute regular parameters
-                                    argbck :block
-                                        integer :: c1, h1, kept
+                                    ! Substitute the parameters in a single pass over the body:
+                                    ! each name is replaced by its argument once, and the inserted
+                                    ! text is never scanned again, so an argument that looks like
+                                    ! another parameter (F(b,1) with F(a,b)) is kept as it is.
+                                    argbck: block
+                                        integer :: c1, e1, r
                                         logical :: opened
-                                        character(:), allocatable :: ins
+                                        character(:), allocatable :: subst, word
 
+                                        subst = ''
                                         opened = .false.
-                                        jloop: do j = 1, size(macros(i)%params)
-                                            c1 = 0
-                                            wloop: do while (c1 < len_trim(temp))
+                                        c1 = 1
+                                        do while (c1 <= len_trim(temp))
+                                            if (temp(c1:c1) == '"') opened = .not. opened
+                                            if (opened .or. is_boundary(temp(c1:c1)) .or. temp(c1:c1) == NOEXPAND) then
+                                                subst = subst // temp(c1:c1)
                                                 c1 = c1 + 1
-                                                if (temp(c1:c1) == '"') opened = .not. opened
-                                                if (opened) cycle wloop
-                                                if (c1 + len_trim(macros(i)%params(j)) - 1 > len(temp)) cycle wloop
-
-                                                if (temp(c1:c1 + len_trim(macros(i)%params(j)) - 1) == trim(macros(i)%params(j))) &
-                                                        then
-                                                    checkbck:block
-                                                        integer :: cend, l
-
-                                                        cend = c1 + len_trim(macros(i)%params(j))
-                                                        l = len(temp)
-                                                        if (c1 == 1 .and. cend == l + 1) then
-                                                            exit checkbck
-                                                        else if (c1 > 1 .and. l == cend - 1) then
-                                                            if (.not. is_boundary(temp(c1 - 1:c1 - 1))) cycle wloop
-                                                        else if (c1 <= 1 .and. cend <= l) then
-                                                            if (.not. is_boundary(temp(cend:cend))) cycle wloop
-                                                        else
-                                                            if (.not. is_boundary(temp(c1 - 1:c1 - 1)) &
-                                                                    .or. .not. is_boundary(temp(cend:cend))) cycle wloop
-                                                        end if
-                                                    end block checkbck
-                                                    pos = c1
-                                                    start = pos + len_trim(macros(i)%params(j))
-                                                    ! temp(:kept) is kept and ins replaces the parameter (and
-                                                    ! a preceding '#' operator when the argument is stringified).
-                                                    kept = pos - 1
-                                                    ins = arg_values(j)%chars
-                                                    if (pos == 2) then
-                                                        if (temp(pos - 1:pos - 1) == '#') then
-                                                            kept = 0
-                                                            ins = '"' // arg_values(j)%chars // '"'
-                                                        end if
-                                                    elseif (pos > 2) then
-                                                        h1 = pos - 1
-                                                        if (previous(temp, h1) == '#') then
-                                                            if (h1 == 1) then
-                                                                kept = 0
-                                                                ins = '"' // arg_values(j)%chars // '"'
-                                                            else if (temp(h1 - 1:h1 - 1) /= '#') then
-                                                                kept = h1 - 1
-                                                                ins = '"' // arg_values(j)%chars // '"'
-                                                            end if
-                                                        end if
-                                                    end if
-                                                    temp = trim(temp(:kept) // ins // trim(temp(start:)))
-                                                    ! Resume after the inserted text: an argument that contains
-                                                    ! the parameter name must not be substituted again.
-                                                    c1 = kept + len(ins)
+                                                cycle
+                                            end if
+                                            ! A whole name (or number): [A-Za-z0-9_]+
+                                            e1 = c1
+                                            do while (e1 < len_trim(temp))
+                                                if (is_boundary(temp(e1 + 1:e1 + 1)) .or. temp(e1 + 1:e1 + 1) == NOEXPAND) exit
+                                                e1 = e1 + 1
+                                            end do
+                                            word = temp(c1:e1)
+                                            c1 = e1 + 1
+                                            k = 0
+                                            do j = 1, size(macros(i)%params)
+                                                if (word == trim(macros(i)%params(j)%chars)) then
+                                                    k = j
+                                                    exit
                                                 end if
-                                            end do wloop
-                                        end do jloop
+                                            end do
+                                            if (len(subst) > 0) then
+                                                if (subst(len(subst):) == NOEXPAND) k = 0  ! painted name
+                                            end if
+                                            if (k == 0) then
+                                                subst = subst // word
+                                                cycle
+                                            end if
+                                            ! '#' before a parameter (but not '##') stringifies the argument
+                                            r = len_trim(subst)
+                                            if (r > 0) then
+                                                if (subst(r:r) == '#') then
+                                                    if (r == 1) then
+                                                        subst = '"' // arg_values(k)%chars // '"'
+                                                        cycle
+                                                    else if (subst(r - 1:r - 1) /= '#') then
+                                                        subst = subst(:r - 1) // '"' // arg_values(k)%chars // '"'
+                                                        cycle
+                                                    end if
+                                                end if
+                                            end if
+                                            subst = subst // arg_values(k)%chars
+                                        end do
+                                        temp = trim(subst)
                                     end block argbck
 
                                     ! Handle concatenation (##) first with immediate substitution
@@ -766,36 +774,60 @@ contains
                                         end do
                                     end block
 
-                                    ! Substitute __VA_ARGS__
-                                    block
-                                        if (macros(i)%is_variadic) then
-                                            pos = 1
-                                            do while (pos > 0)
-                                                pos = index(temp, '__VA_ARGS__')
-                                                if (pos > 0) then
-                                                    start = pos + len('__VA_ARGS__') - 1
-                                                    if (start < len(temp) .and. temp(start:start) == '_' &
-                                                            .and. temp(start + 1:start + 1) == ')') then
-                                                        temp = trim(temp(:pos - 1) // trim(va_args) // ')')
-                                                    else
-                                                        temp = trim(temp(:pos - 1) // trim(va_args) // trim(temp(start + 1:)))
-                                                    end if
+                                    ! Substitute __VA_OPT__ and __VA_ARGS__
+                                    vabck: block
+                                        integer :: p0, q, lvl
 
-                                                    ! Substitute __VA_OPT__
-                                                    pos = index(temp, '__VA_OPT__')
-                                                    if (pos > 0) then
-                                                        start = pos + index(temp(pos:), ')') - 1
-                                                        if (len_trim(va_args) > 0) then
-                                                            temp = trim(temp(:pos - 1)) // temp(pos + index(temp(pos:), '('):start &
-                                                                    - 1) // trim(temp(start + 1:))
-                                                        else
-                                                            temp = trim(temp(:pos - 1)) // trim(temp(start + 1:))
-                                                        end if
-                                                    end if
+                                        if (macros(i)%is_variadic) then
+                                            ! __VA_OPT__(content) gives content when variable
+                                            ! arguments are passed, and nothing otherwise. The
+                                            ! closing ')' is the one matching the opening '('.
+                                            p0 = 1
+                                            do
+                                                pos = index(temp(p0:), '__VA_OPT__')
+                                                if (pos == 0) exit
+                                                pos = p0 + pos - 1
+                                                q = pos + len('__VA_OPT__')
+                                                do while (q <= len(temp))
+                                                    if (temp(q:q) /= ' ') exit
+                                                    q = q + 1
+                                                end do
+                                                if (q > len(temp)) exit
+                                                if (temp(q:q) /= '(') then
+                                                    p0 = q
+                                                    cycle
                                                 end if
+                                                start = q
+                                                lvl = 0
+                                                do q = start, len(temp)
+                                                    if (temp(q:q) == '(') lvl = lvl + 1
+                                                    if (temp(q:q) == ')') lvl = lvl - 1
+                                                    if (lvl == 0) exit
+                                                end do
+                                                if (lvl /= 0) exit  ! unbalanced: left as it is
+                                                if (len_trim(va_args) > 0) then
+                                                    token1 = temp(start + 1:q - 1)
+                                                else
+                                                    token1 = ''
+                                                end if
+                                                prefix = trim(temp(:pos - 1))
+                                                temp = prefix // token1 // temp(q + 1:)
+                                                p0 = len(prefix) + len(token1) + 1
                                             end do
+
+                                            ! Every __VA_ARGS__, keeping the text that follows it.
+                                            ! The inserted arguments are not scanned again.
+                                            p0 = 1
+                                            do
+                                                pos = index(temp(p0:), '__VA_ARGS__')
+                                                if (pos == 0) exit
+                                                pos = p0 + pos - 1
+                                                temp = temp(:pos - 1) // va_args // temp(pos + len('__VA_ARGS__'):)
+                                                p0 = pos + len(va_args)
+                                            end do
+                                            temp = trim(temp)
                                         end if
-                                    end block
+                                    end block vabck
 
                                     call graph%add_edge(imacro, i)
                                     if (.not. graph%is_circular(i)) then
@@ -809,6 +841,10 @@ contains
                                         cycle
                                     end if
                                     expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
+                                    ! Resume after the replacement, which is already expanded:
+                                    ! scanning it again would read the closing quote of a string
+                                    ! it contains as an opening one, and skip the rest of the line.
+                                    c = m_start + len_trim(temp) - 1
                                 end if
                             end if
                         else
@@ -1172,7 +1208,7 @@ contains
             do k = 1, size(this)
                 do j = 1, size(this)
                     if (this(k) == this(j)%value .and. this(k)%value == this(j)) then
-                        this(i)%is_cyclic = .true.
+                        this(k)%is_cyclic = .true.
                         this(j)%is_cyclic = .true.
                     end if
                 end do
