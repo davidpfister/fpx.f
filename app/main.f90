@@ -41,7 +41,7 @@ console(main)
     main(args)
         use, intrinsic :: iso_fortran_env, only: stdout => output_unit, stderr => error_unit, stdin => input_unit
         use fpx_macro
-        use fpx_logging, only: nocolor
+        use fpx_logging, only: nocolor, verbose, error_count
         use fpx_parser
         use fpx_string
         use fpx_os
@@ -114,6 +114,7 @@ console(main)
                                          '-h, -?, --help        Display help messages.', &
                                          '-o, --output          Output file path with name and extension.', &
                                          '-v, --version         Display the version of the program.', &
+                                         '-q, --quiet           Do not print error and warning messages.', &
                                          '--no-color            Disable ANSI coloring.', &
                                          '--implicit-conti      Activate implicit continuation line in macro expansion.', &
                                          '--no-exlicit-conti    Deactivate explicit continuation line in macro expansion using & symbol.', &
@@ -135,6 +136,8 @@ console(main)
                     outfile = args(i)%chars
                 case ('-no-color')
                     nocolor = .true.
+                case ('q', '-quiet')
+                    verbose = .false.
                 case ('-implicit-conti')
                     global%implicit_continuation = .true.
                 case ('-exclude-comments')
@@ -193,6 +196,10 @@ console(main)
                 call preprocess(stdin, stdout)
             end if
         end if
+
+        ! Report failure to the caller (build systems, scripts) when any error
+        ! diagnostic was emitted, even if the output was written.
+        if (.not. global%interactive .and. error_count > 0) stop 1, quiet = .true.
 
     endmain
 

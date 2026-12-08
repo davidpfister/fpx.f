@@ -592,9 +592,12 @@ contains
                                     args_str = expanded(start:m_end)
                                     temp = trim(macros(i)%value)
 
+                                    ! A call whose ')' is not on this line is continued on the
+                                    ! next one and is expanded again once the lines are stitched
+                                    ! together, so its argument count is not checked yet.
                                     if (macros(i)%is_variadic) then
                                         if (nargs < size(macros(i)%params)) then
-                                            call printf(render(diagnostic_report(LEVEL_ERROR, &
+                                            if (paren_level == 0) call printf(render(diagnostic_report(LEVEL_ERROR, &
                                                     message='Variadic macro issue', &
                                                     label=label_type('Too few arguments for macro ' // macros(i), start, m_end - &
                                                     start), &
@@ -608,7 +611,7 @@ contains
                                             va_args = va_args // arg_values(j)
                                         end do
                                     else if (nargs /= size(macros(i)%params)) then
-                                        call printf(render(diagnostic_report(LEVEL_ERROR, &
+                                        if (paren_level == 0) call printf(render(diagnostic_report(LEVEL_ERROR, &
                                                 message='Function-like macro issue', &
                                                 label=label_type('Incorrect number of arguments for macro ' // macros(i), start, &
                                                 m_end - start), &
@@ -778,12 +781,8 @@ contains
                                     if (.not. graph%is_circular(i)) then
                                         temp = expand_macros_internal(temp, i, macros)  ! Only for nested macros
                                     else
-                                        call printf(render(diagnostic_report(LEVEL_ERROR, &
-                                                message='Failed macro expansion', &
-                                                label=label_type('Circular macro detected', index(temp, macros(i)), len(macros(i)))&
-                                                , &
-                                                source=trim(ctx%path)), &
-                                                temp, ctx%line))
+                                        ! A macro met again inside its own expansion is left as it
+                                        ! is, without a diagnostic, as in the C preprocessor.
                                         cycle
                                     end if
                                     expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
@@ -797,11 +796,8 @@ contains
                                 expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
                                 expanded = expand_macros_internal(expanded, imacro, macros)
                             else
-                                call printf(render(diagnostic_report(LEVEL_ERROR, &
-                                        message='Failed macro expansion', &
-                                        label=label_type('Circular macro detected', index(temp, macros(i)), len(macros(i))), &
-                                        source=trim(ctx%path)), &
-                                        temp, ctx%line))
+                                ! A macro met again inside its own expansion is left as it
+                                ! is, without a diagnostic, as in the C preprocessor.
                                 cycle
                             end if
                         end if

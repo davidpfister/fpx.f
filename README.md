@@ -132,6 +132,7 @@ The following options are available:
 |`-h`, `--help`, `-?`|Display this help.|
 |`-o`, `--output`|Output file path with name and extension.|
 |`-v`, `--version`|Display the version of the program.|
+|`-q`, `--quiet`|Do not print error and warning messages.|
 |`--no-color`|Disable ANSI coloring.|
 |`--implicit-conti`|Activate implicit continuation line in macro expansion.|
 |`--no-exlicit-conti`|Deactivate explicit continuation line in macro expansion using &amp; symbol|
@@ -142,6 +143,8 @@ The following options are available:
 |`--std`|Enforce [standard](https://davidpfister.github.io/fpx.f/j3.html) compliance.|
 
 </center>
+
+Errors and warnings are written to the standard error stream, so they never mix with preprocessed output written to the standard output. When any error is reported, `fpx` exits with status 1, even if the output file was written.
 
 Using the file preprocessor could not be easier. The function simply takes as arguments the input and output file paths. 
 

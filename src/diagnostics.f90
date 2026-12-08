@@ -71,7 +71,6 @@
 !! <a href="./group__group__logging.html">logging</a> @n
 !! <a href="./group__group__context.html">context</a>
 module fpx_diagnostics
-    use, intrinsic :: iso_fortran_env, only: stdout => output_unit
     use fpx_logging
     use fpx_macro
     use fpx_global
@@ -136,6 +135,11 @@ contains
         integer :: pos
 
         pos = index(lowercase(ctx%content), token) + len(token)
-        write(stdout, '(A)') trim(adjustl(ctx%content(pos + 1:)))
+        ! Reported as a diagnostic (standard error, counted, silenced by
+        ! quiet mode) so that it never ends up in the preprocessed output.
+        call printf(render(diagnostic_report(LEVEL_WARNING, &
+                message=trim(adjustl(ctx%content(pos:))), &
+                source=trim(ctx%path)), &
+                ctx%content, ctx%line))
     end subroutine
 end module

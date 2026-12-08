@@ -100,11 +100,13 @@
 !! such as rustc and clang, while being adapted for Fortran workflows.
 module fpx_logging
     use iso_c_binding
+    use, intrinsic :: iso_fortran_env, only: error_unit
 
     implicit none; private
 
     public :: render, &
             printf, &
+            reset_diagnostics, &
             diagnostic_report, &
             label_type, &
             LEVEL_ERROR, &
@@ -113,13 +115,30 @@ module fpx_logging
             LEVEL_NOTE, &
             LEVEL_INFO
 
-    !> @brief Master switch for verbose diagnostic output
-    !! Default value is `.false.` (quiet mode).
-    !! Set to `.true.` to get detailed step-by-step information about
-    !! preprocessing actions. Safe to modify at any time � the change takes
-    !! effect immediately for all subsequent operations.
+    !> @brief Master switch for diagnostic output
+    !! Default value is `.true.`: errors and warnings are written to
+    !! @ref diagnostic_unit. Set to `.false.` to silence them (quiet mode).
+    !! Diagnostics are still counted in @ref error_count and
+    !! @ref warning_count when silenced. Safe to modify at any time; the
+    !! change takes effect immediately for all subsequent operations.
     !! @ingroup group_logging
-    logical, public :: verbose = .false.
+    logical, public :: verbose = .true.
+
+    !> @brief Output unit for diagnostics
+    !! Defaults to the standard error unit so that diagnostics never mix
+    !! with preprocessed output written to standard output.
+    !! @ingroup group_logging
+    integer, public :: diagnostic_unit = error_unit
+
+    !> @brief Number of error diagnostics reported since the last
+    !! @ref reset_diagnostics (done at the start of every preprocessing run).
+    !! @ingroup group_logging
+    integer, public, protected :: error_count = 0
+
+    !> @brief Number of warning diagnostics reported since the last
+    !! @ref reset_diagnostics (done at the start of every preprocessing run).
+    !! @ingroup group_logging
+    integer, public, protected :: warning_count = 0
 
     !> @brief Switch for controling the ANSI color output
     !! Default value is `.true.` (color mode on).
@@ -486,6 +505,15 @@ contains
         integer :: i
 
         that%level = level
+        ! Every diagnostic built by fpx is emitted right away
+        ! (printf(render(diagnostic_report(...)))), so counting here counts
+        ! the diagnostics reported during the current run.
+        select case (level)
+        case (LEVEL_ERROR)
+            error_count = error_count + 1
+        case (LEVEL_WARNING)
+            warning_count = warning_count + 1
+        end select
         if (present(message)) that%message = message
         if (present(source)) that%source = source
         if (present(label)) then
@@ -797,33 +825,38 @@ contains
         end if
     end function
 
-    !> Conditionally print a message when verbose logging is enabled.
+    !> Print a diagnostic message unless output is silenced.
     !!
-    !! This routine is intended for internal tracing and debugging output.
-    !! Compiler diagnostics should instead be constructed using
-    !! `diagnostic_report` and rendered explicitly.
-    !! @param[in] str Input string.
-    !! @param[in] fmt (optional) print format.
+    !! Nothing is written when @ref verbose is `.false.`.
+    !! @param[in] str  Input string, usually a rendered `diagnostic_report`.
+    !! @param[in] fmt  (optional) print format; default `(A)`.
+    !! @param[in] unit (optional) output unit; default @ref diagnostic_unit
+    !!                 (standard error).
     subroutine printf(str, fmt, unit)
         character(*), intent(in)            :: str
         character(*), intent(in), optional  :: fmt
         integer, intent(in), optional       :: unit
+        !private
+        integer :: u
 
-        if (verbose) then
-            if (present(fmt)) then
-                if (present(unit)) then
-                    write(unit, fmt) str
-                else
-                    write(*, fmt) str
-                end if
-            else
-                if (present(unit)) then
-                    write(unit, '(A)') str
-                else
-                    write(*, '(A)') str
-                end if
-            end if
+        if (.not. verbose) return
+        u = diagnostic_unit
+        if (present(unit)) u = unit
+        if (present(fmt)) then
+            write(u, fmt) str
+        else
+            write(u, '(A)') str
         end if
+    end subroutine
+
+    !> Reset the diagnostic counters @ref error_count and @ref warning_count.
+    !!
+    !! Called at the start of every preprocessing run; call it yourself when
+    !! building and emitting diagnostics outside of `preprocess`.
+    !! @ingroup group_logging
+    subroutine reset_diagnostics()
+        error_count = 0
+        warning_count = 0
     end subroutine
 
 end module

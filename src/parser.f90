@@ -170,6 +170,7 @@ contains
         integer :: iunit, ierr, n, ounit
         character(len=1, kind=c_char) :: buf(256)
 
+        call reset_diagnostics()
         open(newunit=iunit, file=filepath, status='old', action='read', iostat=ierr)
 
         if (ierr /= 0) then
@@ -215,6 +216,7 @@ contains
         !private
         integer :: ierr, ounit
 
+        call reset_diagnostics()
         if (iunit /= stdin) then
             inquire(unit = iunit, name=name)
         end if
@@ -246,6 +248,7 @@ contains
         integer :: iunit, ierr, n
         character(len=1, kind=c_char) :: buf(256)
 
+        call reset_diagnostics()
         open(newunit=iunit, file=ifile, status='old', action='read', iostat=ierr)
         if (ierr /= 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
@@ -283,6 +286,7 @@ contains
         !private
         type(macro), allocatable :: macros(:)
 
+        call reset_diagnostics()
         if (.not. allocated(global%macros)) allocate(global%macros(0))
         allocate(macros(size_of(global%macros)), source=global%macros)
         if (.not. allocated(global%undef)) allocate(global%undef(0))

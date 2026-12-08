@@ -1,6 +1,72 @@
 #include <assertion.inc>
 TESTPROGRAM(test_logging)
 
+    ! Regression test for B04: diagnostics are shown by default, go to
+    ! standard error, honour quiet mode and are counted.
+    TEST('test_diagnostic_output')
+        use fpx_logging
+        use fpx_parser, only: preprocess
+        use, intrinsic :: iso_fortran_env, only: error_unit
+
+        type(diagnostic_report) :: diag
+        character(256) :: line
+        integer :: u, ios
+
+        EXPECT_TRUE(verbose)
+        EXPECT_EQ(diagnostic_unit, error_unit)
+
+        call reset_diagnostics()
+        diag = diagnostic_report(LEVEL_ERROR, message='an error')
+        diag = diagnostic_report(LEVEL_WARNING, message='a warning')
+        diag = diagnostic_report(LEVEL_NOTE, message='a note')
+        EXPECT_EQ(error_count, 1)
+        EXPECT_EQ(warning_count, 1)
+        call reset_diagnostics()
+        EXPECT_EQ(error_count, 0)
+        EXPECT_EQ(warning_count, 0)
+
+        open(newunit=u, status='scratch', action='readwrite')
+        diagnostic_unit = u
+        call printf('shown')
+        verbose = .false.
+        call printf('hidden')
+        verbose = .true.
+        diagnostic_unit = error_unit
+        rewind(u)
+        read(u, '(A)', iostat=ios) line
+        EXPECT_EQ(ios, 0)
+        EXPECT_STREQ(trim(line), 'shown')
+        read(u, '(A)', iostat=ios) line
+        EXPECT_NE(ios, 0)
+        close(u)
+
+        ! #warning is reported as a counted diagnostic, not written as output
+        open(newunit=u, file='warning_directive.F90', status='replace', action='write')
+        write(u, '(A)') '#warning not part of the output'
+        write(u, '(A)') 'integer :: kept'
+        close(u)
+        open(newunit=u, status='scratch', action='readwrite')
+        diagnostic_unit = u
+        nocolor = .true.
+        call preprocess('warning_directive.F90', 'warning_directive.out')
+        diagnostic_unit = error_unit
+        EXPECT_EQ(warning_count, 1)
+        EXPECT_EQ(error_count, 0)
+        rewind(u)
+        read(u, '(A)', iostat=ios) line
+        EXPECT_EQ(ios, 0)
+        EXPECT_STREQ(trim(line), 'warning: not part of the output')
+        close(u)
+        open(newunit=u, file='warning_directive.out', status='old', action='read')
+        read(u, '(A)', iostat=ios) line
+        EXPECT_STREQ(trim(line), 'integer :: kept')
+        read(u, '(A)', iostat=ios) line
+        EXPECT_NE(ios, 0)
+        close(u, status='delete')
+        open(newunit=u, file='warning_directive.F90', status='old')
+        close(u, status='delete')
+    END_TEST
+
     TEST('test_logging')
         use fpx_logging
         
