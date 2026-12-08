@@ -123,7 +123,16 @@ console(main)
                                          '--std                 Enforce standard compliance.'
                     stop 0, quiet = .true.
                 case ('o', '-output')
-                    outfile = args(i)
+                    if (i == nargs) then
+                        write(stderr, '(A)') 'fpx: error: missing file name after '//args(i)%chars
+                        stop 1, quiet = .true.
+                    end if
+                    if (allocated(outfile)) then
+                        write(stderr, '(A)') 'fpx: error: output file specified more than once'
+                        stop 1, quiet = .true.
+                    end if
+                    i = i + 1
+                    outfile = args(i)%chars
                 case ('-no-color')
                     nocolor = .true.
                 case ('-implicit-conti')
@@ -144,14 +153,24 @@ console(main)
                     global%disable_continuation = .false.
                 end select
             else
-                if (allocated(infile)) then
-                    outfile = args(i)
+                if (.not. allocated(infile)) then
+                    infile = args(i)%chars
+                else if (.not. allocated(outfile)) then
+                    outfile = args(i)%chars
                 else
-                    infile = args(i)
+                    write(stderr, '(A)') 'fpx: error: unexpected argument '//args(i)%chars
+                    stop 1, quiet = .true.
                 end if
             end if
             i = i + 1
         end do
+
+        if (allocated(infile) .and. allocated(outfile)) then
+            if (same_file(infile, outfile)) then
+                write(stderr, '(A)') 'fpx: error: output file is the same as the input file: '//outfile
+                stop 1, quiet = .true.
+            end if
+        end if
 
         if (allocated(infile)) then
             if (allocated(outfile)) then
@@ -176,5 +195,49 @@ console(main)
         end if
 
     endmain
+
+    !> Check whether two paths refer to the same file.
+    !!
+    !! Both paths are made absolute against the current working directory and
+    !! leading `./` segments are dropped. On Windows the comparison ignores case
+    !! and treats `/` and `\` as the same separator. Links and `..` segments are
+    !! not resolved, so this is a safety net against the common mistakes, not a
+    !! full canonicalization.
+    logical function same_file(path1, path2) result(res)
+        use fpx_os
+        character(*), intent(in) :: path1
+        character(*), intent(in) :: path2
+        !private
+        logical :: windows
+
+        associate(os => get_os_type())
+            windows = os == OS_WINDOWS .or. os == OS_WINDOWSx86
+        end associate
+        res = normalize_path(path1, windows) == normalize_path(path2, windows)
+    end function
+
+    !> Absolute, comparable form of a path (helper for @ref same_file).
+    function normalize_path(path, windows) result(res)
+        use fpx_path, only: is_rooted, join, cwd
+        use fpx_string, only: lowercase
+        character(*), intent(in)  :: path
+        logical, intent(in)       :: windows
+        character(:), allocatable :: res
+        !private
+        integer :: i
+
+        res = trim(adjustl(path))
+        do while (len(res) > 2)
+            if (res(1:2) /= './' .and. res(1:2) /= '.\') exit
+            res = res(3:)
+        end do
+        if (.not. is_rooted(res)) res = join(cwd(), res)
+        if (windows) then
+            res = lowercase(res)
+            do i = 1, len(res)
+                if (res(i:i) == '/') res(i:i) = '\'
+            end do
+        end if
+    end function
 end
 
