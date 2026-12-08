@@ -281,6 +281,7 @@ contains
         character(:), allocatable :: path_env, tmp(:)
         integer :: lpath, i, n_paths, start_pos, end_pos, count
         character(len=1) :: path_sep
+        logical :: at_split
 
 #ifdef _WIN32
         path_sep = ';'  ! Windows path separator
@@ -311,12 +312,12 @@ contains
         count = 0
         start_pos = 1
         do i = 1, len(path_env) + 1
-            if (i > len(path_env) .or. path_env(i:i) == path_sep) then
-                if (i > len(path_env)) then
-                    end_pos = i - 1
-                else
-                    end_pos = i - 1
-                end if
+            ! Fortran does not short-circuit .or., so path_env(i:i) must not
+            ! appear in the same expression as the end-of-string test.
+            at_split = i > len(path_env)
+            if (.not. at_split) at_split = path_env(i:i) == path_sep
+            if (at_split) then
+                end_pos = i - 1
 
                 if (end_pos >= start_pos) then
                     count = count + 1
