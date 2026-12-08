@@ -79,6 +79,7 @@ module fpx_macro
     public :: expand_macros, &
             expand_all, &
             is_defined, &
+            check_macro_name, &
             read_unit, &
             preprocess_line
 
@@ -815,6 +816,39 @@ contains
             end if
         end function
     end function
+
+    !> Check that a string is a valid macro name.
+    !!
+    !! A macro name is an identifier: a letter or underscore followed by
+    !! letters, digits or underscores. `defined` is reserved.
+    !!
+    !! @param[in]  name   Candidate macro name
+    !! @param[out] errmsg Description of the problem, or an empty string
+    !!                    when `name` is valid
+    !!
+    !! @b Examples
+    !! @code{.f90}
+    !! call check_macro_name('1X', errmsg)   ! errmsg = 'invalid macro name "1X"'
+    !! call check_macro_name('FOO', errmsg)  ! errmsg = ''
+    !! @endcode
+    !!
+    !! @ingroup group_macro
+    pure subroutine check_macro_name(name, errmsg)
+        character(*), intent(in)                :: name
+        character(:), allocatable, intent(out)  :: errmsg
+        !private
+        character(*), parameter :: first = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_'
+
+        if (len(name) == 0) then
+            errmsg = 'missing macro name'
+        else if (verify(name(1:1), first) /= 0 .or. verify(name, first // '0123456789') /= 0) then
+            errmsg = 'invalid macro name "' // name // '"'
+        else if (name == 'defined') then
+            errmsg = '"defined" cannot be used as a macro name'
+        else
+            errmsg = ''
+        end if
+    end subroutine
 
     !> Locate the start of a Fortran comment in a source line.
     !!

@@ -48,6 +48,7 @@ console(main)
 
         integer :: i, j, nargs
         character(:), allocatable :: infile, outfile
+        character(:), allocatable :: opt, val, name, errmsg
 #if defined(_VERSION)
        character(*), parameter :: version = _VERSION
 #else
@@ -68,29 +69,68 @@ console(main)
         nargs = size(args)
         i = 1
 
+        if (.not. allocated(global%undef)) allocate(global%undef(0))
+        if (.not. allocated(global%includedir)) allocate(global%includedir(0))
+
         do while (i <= nargs)
-            if (len(args(i)%chars) < 1) cycle
+            if (len(args(i)%chars) < 1) then
+                i = i + 1
+                cycle
+            end if
+            ! -D, -U and -I take a value, either attached (-DFOO=1, -Idir) or
+            ! as the next argument (-D FOO=1, -I dir), as in cpp. They are
+            ! applied in command-line order, so the last -D/-U of a name wins.
+            if (len(args(i)%chars) >= 2) then
+                if (args(i)%chars(1:1) == '-' .and. verify(args(i)%chars(2:2), 'DUI') == 0) then
+                    opt = args(i)%chars(2:2)
+                    if (len(args(i)%chars) > 2) then
+                        val = args(i)%chars(3:)
+                    else if (i < nargs) then
+                        i = i + 1
+                        val = args(i)%chars
+                    else
+                        write(stderr, '(A)') 'fpx: error: missing value after -'//opt
+                        stop 1, quiet = .true.
+                    end if
+
+                    select case (opt)
+                    case ('D')
+                        j = index(val, '=')
+                        if (j > 0) then
+                            name = val(:j - 1)
+                            val = val(j + 1:)
+                        else
+                            name = val
+                            val = '1'  ! as cpp: -DFOO means -DFOO=1
+                        end if
+                        call check_macro_name(name, errmsg)
+                        if (len(errmsg) > 0) then
+                            write(stderr, '(A)') 'fpx: error: '//errmsg//' after -D'
+                            stop 1, quiet = .true.
+                        end if
+                        call add(global%macros, macro(name, val))
+                        global%undef = except(global%undef, name)
+                    case ('U')
+                        call check_macro_name(val, errmsg)
+                        if (len(errmsg) > 0) then
+                            write(stderr, '(A)') 'fpx: error: '//errmsg//' after -U'
+                            stop 1, quiet = .true.
+                        end if
+                        if (is_defined(val, global%macros, j)) call remove(global%macros, j)
+                        global%undef = [except(global%undef, val), string(val)]
+                    case ('I')
+                        if (len(val) == 0) then
+                            write(stderr, '(A)') 'fpx: error: empty directory after -I'
+                            stop 1, quiet = .true.
+                        end if
+                        global%includedir = [global%includedir, string(val)]
+                    end select
+                    i = i + 1
+                    cycle
+                end if
+            end if
             if (args(i)%chars(1:1) == '-') then
                 select case(args(i)%chars(2:))
-                case ('D')
-                    if (len(args(i)%chars) > 2) then
-                        j = index(args(i)%chars(2:), '=')
-                        if (j > 0) then
-                            call add(global%macros, macro(args(i)%chars(3:j-1), args(i)%chars(j+1:)))
-                        else
-                            call add(global%macros, macro(args(i)%chars(3:)))
-                        end if
-                    end if
-                case ('U')
-                    if (.not. allocated(global%undef)) allocate(global%undef(0))
-                    if (len(args(i)%chars) > 2) then
-                        global%undef = [global%undef, string(args(i)%chars(3:))]
-                    end if
-                case ('I')
-                    if (.not. allocated(global%includedir)) allocate(global%includedir(0))
-                    if (len(args(i)%chars) > 2) then
-                        global%includedir = [global%includedir, string(args(i)%chars(3:))]
-                    end if
                 case ('v', '-version')
                     write(*, '(*(A,/))') 'Version:          '//version,     &
                                          'Description:      Fortran preprocessor in modern Fortran', &
@@ -107,10 +147,12 @@ console(main)
                                          '', &
                                          '                             Preprocessor Option List', &
                                          '                             -----------------------', &
-                                         '-D<macro>             Define a <macro> with no value.', &
+                                         '-D<macro>             Define a <macro> as 1 (as cpp; use -D<macro>= for an empty value).', &
                                          '-D<macro>=<val>       Define a <macro> with <val> as its value.', &
                                          '-U<macro>             Undefine <macro>.', &
                                          '-I<dir>               Add <dir> to the end of the global include paths.', &
+                                         '                      -D, -U and -I also accept their value as the next argument', &
+                                         '                      (-D FOO=1, -I dir) and are applied from left to right.', &
                                          '-h, -?, --help        Display help messages.', &
                                          '-o, --output          Output file path with name and extension.', &
                                          '-v, --version         Display the version of the program.', &
@@ -221,6 +263,21 @@ console(main)
             windows = os == OS_WINDOWS .or. os == OS_WINDOWSx86
         end associate
         res = normalize_path(path1, windows) == normalize_path(path2, windows)
+    end function
+
+    !> Copy of `list` except the entries equal to `name`.
+    function except(list, name) result(res)
+        use fpx_string, only: string
+        type(string), intent(in)  :: list(:)
+        character(*), intent(in)  :: name
+        type(string), allocatable :: res(:)
+        !private
+        integer :: k
+
+        allocate(res(0))
+        do k = 1, size(list)
+            if (list(k)%chars /= name) res = [res, list(k)]
+        end do
     end function
 
     !> Absolute, comparable form of a path (helper for @ref same_file).

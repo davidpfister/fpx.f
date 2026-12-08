@@ -15,6 +15,8 @@ TESTPROGRAM(test_cli)
         character(*), parameter :: gfortcmd = 'gfortran -o '//exepath//' tests\cli\test.out.f90'
         character(*), parameter :: execmd   =  exepath//' > nul 2>& 1'
         character(*), parameter :: outpath  = 'tests\output.txt'
+        character(*), parameter :: defcmd   = ' tests\cli\defines.F90 tests\cli\defines.out -DFOO=7 -D BAR -U_WIN32 -I tests\cli\include'
+        character(*), parameter :: defout   = 'tests\cli\defines.out'
 #else
         character(*), parameter :: fpmcmd   = 'fpm run --runner > tests/output.txt'
         character(*), parameter :: fpxcmd   = ' tests/cli/test.f90 tests/cli/test.out.f90 -Itests/cli/include'
@@ -22,6 +24,8 @@ TESTPROGRAM(test_cli)
         character(*), parameter :: gfortcmd = 'gfortran -o '//exepath//' tests/cli/test.out.f90'
         character(*), parameter :: execmd   =  exepath//' > /dev/null 2>& 1'
         character(*), parameter :: outpath  = 'tests/output.txt'
+        character(*), parameter :: defcmd   = ' tests/cli/defines.F90 tests/cli/defines.out -DFOO=7 -D BAR -U_WIN32 -I tests/cli/include'
+        character(*), parameter :: defout   = 'tests/cli/defines.out'
 #endif
 #else
         character(*), parameter :: fpmcmd   = 'fpm run --runner > output.txt 2>&1'
@@ -30,6 +34,8 @@ TESTPROGRAM(test_cli)
         character(*), parameter :: gfortcmd = 'gfortran -o '//exepath//' cli\test.out.f90'
         character(*), parameter :: execmd   =  exepath//' > nul 2>&1'
         character(*), parameter :: outpath  = 'output.txt'
+        character(*), parameter :: defcmd   = ' cli\defines.F90 cli\defines.out -DFOO=7 -D BAR -U_WIN32 -I cli\include'
+        character(*), parameter :: defout   = 'cli\defines.out'
 #endif
 #ifndef _FPM
         call chdir('..')
@@ -58,5 +64,22 @@ TESTPROGRAM(test_cli)
 
         open(unit = 1234, iostat=exitstat, file=exepath,status='old')
         if(exitstat == 0) close(1234, status='delete')
+
+        ! B05: -D, -U and -I, with attached and separate values
+#ifdef _FPM
+        call execute_command_line(trim(lines(iline))//defcmd, exitstat = exitstat, cmdstat = cmdstat)
+#else
+        call execute_command_line(join('..', trim(lines(iline))//defcmd), exitstat = exitstat, cmdstat = cmdstat)
+#endif
+        EXPECT_EQ(exitstat, 0)
+        EXPECT_EQ(cmdstat, 0)
+        call getlines(defout, lines, keepall = .false., delete = .true.)
+        EXPECT_EQ(size(lines), 4)
+        if (size(lines) == 4) then
+            EXPECT_STREQ(trim(lines(1)), 'foo = 7')
+            EXPECT_STREQ(trim(lines(2)), 'bar = 1')
+            EXPECT_STREQ(trim(lines(3)), 'no_win32 = 1')
+            EXPECT_STREQ(trim(lines(4)), 'from_include_dir = 1')
+        end if
     END_TEST
 END_TESTPROGRAM

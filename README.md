@@ -125,10 +125,11 @@ The following options are available:
 
 |Option|Definition|
 |:--|:--| 
-|`-D<macro>`|Define a \<macro> with no value.| 
+|`-D<macro>`|Define a \<macro> as `1`, as cpp does. Use `-D<macro>=` for an empty value.| 
 |`-D<macro>=<val>`|Define a \<macro> with \<val> as its value.| 
 |`-U<macro>`|Undefine \<macro>'|
 |`-I<dir>`|Add \<dir> to the end of the global include paths.| 
+|`-D <macro>`, `-U <macro>`, `-I <dir>`|Same as above, with the value given as the next argument. `-D` and `-U` are applied from left to right, so the last one given for a macro wins.|
 |`-h`, `--help`, `-?`|Display this help.|
 |`-o`, `--output`|Output file path with name and extension.|
 |`-v`, `--version`|Display the version of the program.|
