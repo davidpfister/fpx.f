@@ -1,0 +1,8 @@
+! Regression test for B03: "&" followed by "!" must not truncate or drop the line
+print *, "Tom & Jerry!", 1
+s = 'a!b' // "c&d" // 'X'
+y = 1 ! it's & fine
+call f(a, &
+&1)
+call g(1, &
+&BB)

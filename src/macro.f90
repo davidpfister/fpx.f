@@ -808,9 +808,47 @@ contains
                     end if
                 end do
             end do
-            pos = index(expanded, '&')
-            if (index(expanded, '!') > pos .and. pos > 0) expanded = expanded(:pos + 1)
+            ! Drop the trailing comment of a line that takes part in a
+            ! continuation (its code ends with '&', or starts with '&'), so the
+            ! stitched line does not carry a comment into its middle. Only a
+            ! '!' outside character literals starts a comment.
+            pos = comment_start(expanded)
+            if (pos > 1) then
+                if (tail(expanded(:pos - 1)) == '&' .or. head(adjustl(expanded(:pos - 1))) == '&') &
+                        expanded = trim(expanded(:pos - 1))
+            end if
         end function
+    end function
+
+    !> Locate the start of a Fortran comment in a source line.
+    !!
+    !! Returns the position of the first `!` that is not inside a
+    !! character literal delimited by `'` or `"`. Doubled quotes inside a
+    !! literal (`'it''s'`) are handled naturally, since they close and
+    !! reopen the literal.
+    !!
+    !! @param[in] line Source line to scan
+    !! @return Position of the comment marker, or zero if there is none
+    !!
+    !! @private
+    !! @ingroup group_macro
+    pure integer function comment_start(line) result(pos)
+        character(*), intent(in) :: line
+        !private
+        integer :: i
+        character :: quote
+
+        pos = 0; quote = ' '
+        do i = 1, len_trim(line)
+            if (quote /= ' ') then
+                if (line(i:i) == quote) quote = ' '
+            else if (line(i:i) == '"' .or. line(i:i) == "'") then
+                quote = line(i:i)
+            else if (line(i:i) == '!') then
+                pos = i
+                return
+            end if
+        end do
     end function
 
     !> Determine whether a macro is currently defined.
