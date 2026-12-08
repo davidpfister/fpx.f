@@ -301,8 +301,19 @@ contains
         type(macro), allocatable :: ms(:)
         procedure(preprocess_line), pointer :: preprocess => null()
 
+        ! Reject an unmatched #endfor before touching the loop state: there is
+        ! no loop body to expand, and depth must never go negative.
+        if (depth <= 0) then
+            call printf(render(diagnostic_report(LEVEL_ERROR, &
+                    message='Syntax error', &
+                    label=label_type('#endfor without matching #for', 1, len_trim(ctx%content)), &
+                    source=trim(ctx%path)), &
+                    ctx%content, ctx%line))
+            return
+        end if
+
         call c_f_procpointer(p, preprocess)
-        
+
         tmp = ''
         depth = depth - 1
 
@@ -356,14 +367,6 @@ contains
         if (allocated(params)) deallocate(params)
         if (allocated(ms)) deallocate(ms)
         nullify(preprocess)
-        
-        if (depth < 0) then
-            call printf(render(diagnostic_report(LEVEL_WARNING, &
-                    message='Unbalanced #for expression. Missing #for or #endfor directive.', &
-                    source=ctx%path), &
-                    trim(ctx%content)))
-            return
-        end if
 
         if (depth == 0) then
             if (allocated(fmacros)) deallocate(fmacros)

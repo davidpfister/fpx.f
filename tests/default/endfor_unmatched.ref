@@ -1,0 +1,9 @@
+! Regression test for B51: a #endfor without #for is reported and ignored,
+! and later loops still work
+a = 1
+b = 2
+c_1
+
+c_2
+
+d = 3
