@@ -149,6 +149,7 @@ module fpx_parser
     logical        :: stitch                            !< Internal state flags
     logical        :: in_block_comment                  !< Inside a C block comment `/* ... */`
     logical        :: in_loop_directive                 !< Inside a `#for` block
+    logical        :: at_end_of_file                    !< Processing the lines still pending at end of file
     character(:), allocatable :: res                    !< Accumulated result line buffers
     character(:), allocatable :: tmp                    !< Accumulated temporary line buffers
     character(MAX_LINE_LEN)   :: line                   !< Raw input line
@@ -302,7 +303,7 @@ contains
         ! (for instance a file ending inside a comment or a #for block).
         reprocess = .false.;  c_continue = .false.; f_continue = .false.
         in_comment = .false.; stitch = .false.
-        in_block_comment = .false.; in_loop_directive = .false.
+        in_block_comment = .false.; in_loop_directive = .false.; at_end_of_file = .false.
         call reset_forloop()
         icontinuation = 1; iline = 0
         continued_line = ''; res = ''; tmp = ''
@@ -415,6 +416,23 @@ contains
             end if
         end do
 
+        ! The file ends while lines are still being joined (a last line ending
+        ! with '&', or a macro call waiting for its ')'): process and write
+        ! what was collected instead of dropping it. An included file leaves
+        ! them to the including file, which continues after the #include.
+        if (reprocess .and. .not. from_include) then
+            at_end_of_file = .true.
+            res = process_line(res, ounit, name, iline, macros, stitch)
+            at_end_of_file = .false.
+            if (len_trim(res) > 0) then
+                if (is_in_forloop()) then
+                    call add_to_loop(res)
+                else
+                    write(ounit, '(A)') res
+                end if
+            end if
+            res = ''; reprocess = .false.
+        end if
         if (in_block_comment .and. .not. from_include) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Unterminated comment at end of file', &
@@ -532,7 +550,8 @@ contains
                 rst = trimmed_line
             else
                 rst = adjustl(expand_all(ctx, macros, stch, global%extra_macros, global%implicit_continuation, &
-                        global%implicit_continuation, global%is_standalone))
+                        global%implicit_continuation, global%is_standalone, &
+                        final=at_end_of_file .or. global%disable_continuation))
             end if
         end if
     end function

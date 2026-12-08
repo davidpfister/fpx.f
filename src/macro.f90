@@ -328,10 +328,14 @@ contains
     !!   If .true., implicit continuation is permitted
     !! @param[in]  dollar_insert 
     !!   If .true., the syntax ${} is supported for macro insertion
+    !! @param[in]  final
+    !!   (optional) If .true., the line cannot be continued (end of file, or
+    !!   continuation disabled), so a macro call left open is reported.
+    !!   Default .false.
     !! @return Expanded line with all macros and predefined tokens replaced
     !!
     !! @ingroup group_macro
-    function expand_all(ctx, macros, stitch, has_extra, implicit_conti, dollar_insert, is_standalone) result(expanded)
+    function expand_all(ctx, macros, stitch, has_extra, implicit_conti, dollar_insert, is_standalone, final) result(expanded)
         type(context), intent(in)               :: ctx
         type(macro), allocatable, intent(inout) :: macros(:)
         logical, intent(out)                    :: stitch
@@ -339,6 +343,7 @@ contains
         logical, intent(in)                     :: implicit_conti
         logical, intent(in)                     :: dollar_insert
         logical, intent(in)                     :: is_standalone
+        logical, intent(in), optional           :: final
         character(:), allocatable :: expanded
         !private
         integer :: pos, start, sep, dot, imacro
@@ -354,7 +359,7 @@ contains
             end if
         end if
 
-        expanded = expand_macros(ctx%content, macros, stitch, implicit_conti, dollar_insert, ctx)
+        expanded = expand_macros(ctx%content, macros, stitch, implicit_conti, dollar_insert, ctx, final=final)
 
         date = now()
         
@@ -464,10 +469,15 @@ contains
     !!   (optional) If .true., names that must not be expanded again keep their
     !!   marker, so that a caller rescanning the result (e.g. `#if`) leaves them
     !!   alone. Default .false.
+    !! @param[in]  final
+    !!   (optional) If .true., the line cannot be continued (end of file, or
+    !!   continuation disabled). A function-like macro call whose ')' is not on
+    !!   the line is always left as it is; it is reported as an error when the
+    !!   line is final or is not continued. Default .false.
     !! @return Line with user-defined macros expanded (predefined tokens untouched)
     !!
     !! @ingroup group_macro
-    function expand_macros(line, macros, stitch, implicit_conti, dollar_insert, ctx, keep_marks) result(expanded)
+    function expand_macros(line, macros, stitch, implicit_conti, dollar_insert, ctx, keep_marks, final) result(expanded)
         character(*), intent(in)                :: line
         type(macro), allocatable, intent(inout) :: macros(:)
         logical, intent(out)                    :: stitch
@@ -475,18 +485,25 @@ contains
         logical, intent(in)                     :: dollar_insert
         type(context), intent(in)               :: ctx
         logical, intent(in), optional           :: keep_marks
+        logical, intent(in), optional           :: final
         character(:), allocatable               :: expanded
         !private
         integer :: imacro, paren_level, k
         type(digraph) :: graph
-        logical :: keep
+        logical :: keep, last, unclosed
+        character(:), allocatable :: unclosed_name
 
         imacro = 0; paren_level = 0
+        last = .false.; if (present(final)) last = final
         graph = digraph(size(macros))
         stitch = .false.
         keep = .false.; if (present(keep_marks)) keep = keep_marks
 
         expanded = expand_macros_internal(line, imacro, macros)
+        ! Checked on the final text: a call left open by an intermediate
+        ! expansion may have been completed by the rest of the line.
+        unclosed_name = open_call(expanded)
+        unclosed = len(unclosed_name) > 0
 
         if (.not. keep) then
             k = index(expanded, NOEXPAND)
@@ -496,10 +513,20 @@ contains
             end do
         end if
 
+        ! A call left open is completed by the next line only if the line
+        ! is continued: with '&', or always with implicit continuation.
         if (implicit_conti) then
-            stitch = (tail(expanded) == '&') .or. paren_level > 0
+            stitch = (tail(expanded) == '&') .or. unclosed
         else
-            stitch = (tail(expanded) == '&') .and. paren_level > 0
+            stitch = (tail(expanded) == '&') .and. unclosed
+        end if
+        if (unclosed .and. (last .or. .not. stitch)) then
+            call printf(render(diagnostic_report(LEVEL_ERROR, &
+                    message='Unterminated macro call', &
+                    label=label_type('Missing ")" in the call to macro ' // unclosed_name, &
+                    max(index(line, unclosed_name), 1), len(unclosed_name)), &
+                    source=trim(ctx%path)), &
+                    line, ctx%line))
         end if
     contains
         !> @private
@@ -620,6 +647,10 @@ contains
                                         end if
                                         j = j + 1
                                     end do
+                                    ! No ')' on this line: the call may be completed by the next
+                                    ! line, so it is left as it is. expand_macros reports it if
+                                    ! the line is not continued.
+                                    if (paren_level > 0) cycle
                                     ! F() passes no argument to a macro without parameters
                                     if (nargs == 1 .and. size(macros(i)%params) == 0 .and. .not. macros(i)%is_variadic) then
                                         if (len(arg_values(1)%chars) == 0) nargs = 0
@@ -628,12 +659,9 @@ contains
                                     args_str = expanded(start:m_end)
                                     temp = trim(macros(i)%value)
 
-                                    ! A call whose ')' is not on this line is continued on the
-                                    ! next one and is expanded again once the lines are stitched
-                                    ! together, so its argument count is not checked yet.
                                     if (macros(i)%is_variadic) then
                                         if (nargs < size(macros(i)%params)) then
-                                            if (paren_level == 0) call printf(render(diagnostic_report(LEVEL_ERROR, &
+                                            call printf(render(diagnostic_report(LEVEL_ERROR, &
                                                     message='Variadic macro issue', &
                                                     label=label_type('Too few arguments for macro ' // macros(i), start, m_end - &
                                                     start), &
@@ -647,7 +675,7 @@ contains
                                             va_args = va_args // arg_values(j)
                                         end do
                                     else if (nargs /= size(macros(i)%params)) then
-                                        if (paren_level == 0) call printf(render(diagnostic_report(LEVEL_ERROR, &
+                                        call printf(render(diagnostic_report(LEVEL_ERROR, &
                                                 message='Function-like macro issue', &
                                                 label=label_type('Incorrect number of arguments for macro ' // macros(i), start, &
                                                 m_end - start), &
@@ -879,6 +907,56 @@ contains
                 if (tail(expanded(:pos - 1)) == '&' .or. head(adjustl(expanded(:pos - 1))) == '&') &
                         expanded = trim(expanded(:pos - 1))
             end if
+        end function
+
+        !> Name of a function-like macro whose call is still open at the end
+        !! of `text` (its '(' has no matching ')'), or an empty string.
+        !! Names marked with @ref NOEXPAND and string literals are skipped.
+        function open_call(text) result(name)
+            character(*), intent(in)  :: text
+            character(:), allocatable :: name
+            !private
+            integer :: i, c, j, n, lvl, l
+            character :: q, aq
+
+            name = ''
+            l = len_trim(text)
+            do i = 1, size(macros)
+                if (.not. macros(i)%is_function) cycle
+                n = len_trim(macros(i)); if (n == 0) cycle
+                q = ' '
+                do c = 1, l - n
+                    if (q /= ' ') then
+                        if (text(c:c) == q) q = ' '
+                        cycle
+                    end if
+                    if (text(c:c) == '"' .or. text(c:c) == "'") then
+                        q = text(c:c)
+                        cycle
+                    end if
+                    if (text(c:c + n - 1) /= macros(i)%chars .or. text(c + n:c + n) /= '(') cycle
+                    if (c > 1) then
+                        if (.not. is_boundary(text(c - 1:c - 1))) cycle
+                    end if
+                    lvl = 0; aq = ' '
+                    do j = c + n, l
+                        if (aq /= ' ') then
+                            if (text(j:j) == aq) aq = ' '
+                        else if (text(j:j) == '"' .or. text(j:j) == "'") then
+                            aq = text(j:j)
+                        else if (text(j:j) == '(') then
+                            lvl = lvl + 1
+                        else if (text(j:j) == ')') then
+                            lvl = lvl - 1
+                            if (lvl == 0) exit
+                        end if
+                    end do
+                    if (lvl > 0) then
+                        name = macros(i)%chars
+                        return
+                    end if
+                end do
+            end do
         end function
     end function
 

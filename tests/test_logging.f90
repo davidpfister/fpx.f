@@ -67,9 +67,74 @@ TESTPROGRAM(test_logging)
         close(u, status='delete')
     END_TEST
 
+    ! Regression test for B47: a function-like macro call whose ')' never
+    ! comes is reported and left as it is, whether the line is not continued
+    ! or the file ends; lines still being joined at end of file are kept.
+    TEST('test_unclosed_macro_call')
+        use fpx_logging
+        use fpx_parser, only: preprocess
+
+        integer, parameter :: ncases = 4
+        ! Input lines and expected output lines, separated by '|'
+        character(*), parameter :: inputs(ncases) = [character(48) :: &
+                '#define E(x) x|y = E(1,|z = 2', &
+                '#define E(x) x|a = 0|y = E(1, &', &
+                'a = 0|x = 1 + &', &
+                '#define E(x,y) x+y|y = E(1, &|2)|w = 3']
+        character(*), parameter :: outputs(ncases) = [character(48) :: &
+                'y = E(1,|z = 2', &
+                'a = 0|y = E(1, &', &
+                'a = 0|x = 1 + &', &
+                'y = 1+2|w = 3']
+        integer, parameter :: errors(ncases) = [1, 1, 0, 0]
+        character(256) :: line
+        character(:), allocatable :: rest
+        integer :: k, u, ios, bar
+        logical :: verbose_saved
+
+        verbose_saved = verbose
+        do k = 1, ncases
+            open(newunit=u, file='unclosed_call.F90', status='replace', action='write')
+            rest = trim(inputs(k))
+            do
+                bar = index(rest, '|')
+                if (bar == 0) exit
+                write(u, '(A)') rest(:bar - 1)
+                rest = rest(bar + 1:)
+            end do
+            write(u, '(A)') rest
+            close(u)
+
+            verbose = .false.
+            call preprocess('unclosed_call.F90', 'unclosed_call.out')
+            verbose = verbose_saved
+            EXPECT_EQ(error_count, errors(k))
+
+            open(newunit=u, file='unclosed_call.out', status='old', action='read')
+            rest = trim(outputs(k))
+            do
+                bar = index(rest, '|')
+                line = ''
+                read(u, '(A)', iostat=ios) line
+                EXPECT_EQ(ios, 0)
+                if (bar == 0) then
+                    EXPECT_STREQ(trim(line), rest)
+                    exit
+                end if
+                EXPECT_STREQ(trim(line), rest(:bar - 1))
+                rest = rest(bar + 1:)
+            end do
+            read(u, '(A)', iostat=ios) line
+            EXPECT_NE(ios, 0)
+            close(u, status='delete')
+        end do
+        open(newunit=u, file='unclosed_call.F90', status='old')
+        close(u, status='delete')
+    END_TEST
+
     TEST('test_logging')
         use fpx_logging
-        
+
         character(:), allocatable :: errmsg
         character(*), parameter :: nl = new_line('A')
         
