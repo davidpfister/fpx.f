@@ -106,7 +106,8 @@ module fpx_for
     public :: handle_for, &
             handle_endfor, &
             is_in_forloop, &
-            add_to_loop
+            add_to_loop, &
+            reset_forloop
 
     !> Internal storage for deferred loop bodies.
     !!
@@ -397,6 +398,22 @@ contains
     logical function is_in_forloop() result(res)
         res = depth > 0
     end function
+
+    !> Discard every open `#for` block and its collected lines.
+    !! Called at the start of each preprocessing run, so that a file ending
+    !! inside a `#for` block does not affect the next run.
+    !!
+    !! @ingroup group_for
+    subroutine reset_forloop()
+        integer :: i
+
+        depth = 0
+        if (allocated(fmacros)) deallocate(fmacros)
+        do i = 1, MAX_FOR_DEPTH
+            bodies(i)%nlines = 0
+            if (allocated(bodies(i)%lines)) deallocate(bodies(i)%lines)
+        end do
+    end subroutine
 
     subroutine addline(b, line)
         type(body), intent(inout)       :: b

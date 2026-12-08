@@ -59,4 +59,53 @@ TESTPROGRAM(test_default)
         call chdir(join('..','..'))
 #endif
     end block
+
+    ! Regression test for B16: a file that ends inside a block comment, a
+    ! #for block or a conditional block does not affect the next call.
+    TEST('state_reset_between_calls')
+        use fpx_parser
+        use fpx_logging, only: verbose
+
+        character(*), parameter :: unclosed(3) = [character(32) :: &
+                'x = 1|/' // '* never closed', &
+                '#for i in [1,2]|loop_${i}', &
+                'y = 2|#ifdef UNDEFINED_NAME']
+        character(*), parameter :: scratch(4) = [character(16) :: 'state_first.F90', &
+                'state_first.out', 'state_next.F90', 'state_next.out']
+        character(256) :: line
+        integer :: k, u, ios, start, bar
+        logical :: verbose_saved
+
+        verbose_saved = verbose
+        verbose = .false.  ! the unclosed constructs are reported, as they should
+        open(newunit=u, file='state_next.F90', status='replace', action='write')
+        write(u, '(A)') 'kept = 3'
+        close(u)
+        do k = 1, size(unclosed)
+            open(newunit=u, file='state_first.F90', status='replace', action='write')
+            start = 1
+            do
+                bar = index(unclosed(k)(start:), '|')
+                if (bar == 0) exit
+                write(u, '(A)') unclosed(k)(start:start + bar - 2)
+                start = start + bar
+            end do
+            write(u, '(A)') trim(unclosed(k)(start:))
+            close(u)
+            call preprocess('state_first.F90', 'state_first.out')
+            call preprocess('state_next.F90', 'state_next.out')
+
+            open(newunit=u, file='state_next.out', status='old', action='read')
+            line = ''
+            read(u, '(A)', iostat=ios) line
+            EXPECT_EQ(ios, 0)
+            EXPECT_STREQ(trim(line), 'kept = 3')
+            close(u)
+        end do
+        verbose = verbose_saved
+        do k = 1, 4
+            open(newunit=u, file=trim(scratch(k)), status='old', iostat=ios)
+            if (ios == 0) close(u, status='delete')
+        end do
+    END_TEST
 END_TESTPROGRAM

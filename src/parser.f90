@@ -147,6 +147,8 @@ module fpx_parser
     logical        :: in_comment                        !< Internal state flags
     logical        :: reprocess                         !< Internal state flags
     logical        :: stitch                            !< Internal state flags
+    logical        :: in_block_comment                  !< Inside a C block comment `/* ... */`
+    logical        :: in_loop_directive                 !< Inside a `#for` block
     character(:), allocatable :: res                    !< Accumulated result line buffers
     character(:), allocatable :: tmp                    !< Accumulated temporary line buffers
     character(MAX_LINE_LEN)   :: line                   !< Raw input line
@@ -296,9 +298,14 @@ contains
         cond_stack(1)%active = .true.
         cond_stack(1)%has_met = .false.
 
+        ! Start from a clean state, whatever a previous call left behind
+        ! (for instance a file ending inside a comment or a #for block).
         reprocess = .false.;  c_continue = .false.; f_continue = .false.
+        in_comment = .false.; stitch = .false.
+        in_block_comment = .false.; in_loop_directive = .false.
+        call reset_forloop()
         icontinuation = 1; iline = 0
-        continued_line = ''; res = ''
+        continued_line = ''; res = ''; tmp = ''
 
         call preprocess_unit(iunit, ounit, macros, .false.)
         deallocate(macros)
@@ -408,6 +415,13 @@ contains
             end if
         end do
 
+        if (in_block_comment .and. .not. from_include) then
+            call printf(render(diagnostic_report(LEVEL_ERROR, &
+                    message='Unterminated comment at end of file', &
+                    label=label_type('Missing end of comment', 1, max(len_trim(line), 1)), &
+                    source=name), &
+                    trim(line), iline))
+        end if
         if (cond_depth > 0) then
             call printf(render(diagnostic_report(LEVEL_ERROR, &
                     message='Unclosed conditional block at end of file', &
@@ -459,24 +473,11 @@ contains
         !private
         character(:), allocatable :: trimmed_line
         logical :: active
-        logical, save :: l_in_comment = .false., l_in_loop = .false.
-        integer :: idx, comment_start, comment_end, n
+        integer :: idx, n
         type(context) :: ctx
 
-        trimmed_line = trim(adjustl(current_line))
-        rst = ''
-        comment_end = index(trimmed_line, '*/')
-        if (l_in_comment .and. comment_end > 0) then
-            trimmed_line = trimmed_line(comment_end + 2:)
-            l_in_comment = .false.
-        end if
-
-        if (l_in_comment) return
-        comment_start = index(trimmed_line, '/*')
-        if (comment_start > 0) then
-            trimmed_line = trimmed_line(:comment_start - 1)
-            l_in_comment = comment_end == 0
-        end if
+        rst = ''; stch = .false.
+        trimmed_line = trim(adjustl(strip_block_comments(trim(adjustl(current_line)), in_block_comment)))
         n = len(trimmed_line); if (n == 0) return
 
         active = is_active()
@@ -485,13 +486,13 @@ contains
             if (len(trimmed_line) == 1) then
                 return  !null directive
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'for')) then
-                l_in_loop = .true.
+                in_loop_directive = .true.
                 if (global%support_forloop) call handle_for(ctx, macros, 'for')
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'endfor')) then
-                l_in_loop = .false.
+                in_loop_directive = .false.
                 if (global%support_forloop) call handle_endfor(ctx, ounit, c_funloc(process_line), macros, 'endfor')
-                l_in_loop = is_in_forloop()
-            else if (l_in_loop) then
+                in_loop_directive = is_in_forloop()
+            else if (in_loop_directive) then
                 rst = trimmed_line
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'define') .and. active) then
                 call handle_define(ctx, macros, 'define')
@@ -534,5 +535,79 @@ contains
                         global%implicit_continuation, global%is_standalone))
             end if
         end if
+    end function
+
+    !> Remove the C block comments from a line.
+    !!
+    !! The text before and after a comment is kept, and several comments on
+    !! the same line are removed. A comment that separates two tokens is
+    !! replaced by a space, as in C. A comment opener inside a string literal
+    !! (`'...'` or `"..."`) does not start a comment.
+    !!
+    !! @note The comment delimiters are never written literally in this
+    !! routine: the sources of fpx are themselves run through a C
+    !! preprocessor, which would take them for a comment. In a Fortran line, quotes after a
+    !! `!` comment are not string delimiters (`! don't`); in a directive line
+    !! `!` is the C operator.
+    !!
+    !! @param[in]    line   Input line
+    !! @param[inout] in_cmt `.true.` when the line starts inside a comment;
+    !!                      on return, `.true.` if a comment is still open
+    !! @return              The line without its comments
+    !!
+    !! @ingroup group_parser
+    function strip_block_comments(line, in_cmt) result(res)
+        character(*), intent(in)    :: line
+        logical, intent(inout)      :: in_cmt
+        character(:), allocatable   :: res
+        !private
+        character(*), parameter :: COPEN = '/' // '*', CCLOSE = '*' // '/'
+        integer :: i, n
+        character :: quote
+        logical :: directive, fortran_comment
+
+        if (.not. in_cmt .and. index(line, COPEN) == 0) then
+            res = line
+            return
+        end if
+
+        n = len(line)
+        res = ''; quote = ' '
+        directive = head(line) == '#'
+        fortran_comment = .false.
+        i = 1
+        do while (i <= n)
+            if (in_cmt) then
+                if (line(i:min(i + 1, n)) == CCLOSE) then
+                    in_cmt = .false.
+                    i = i + 2
+                    ! One space where the comment was, never two
+                    if (len(res) > 0 .and. i <= n) then
+                        if (res(len(res):) /= ' ' .and. line(i:i) /= ' ') then
+                            res = res // ' '
+                        else if (res(len(res):) == ' ' .and. line(i:i) == ' ') then
+                            i = i + 1
+                        end if
+                    end if
+                else
+                    i = i + 1
+                end if
+                cycle
+            end if
+            if (quote /= ' ') then
+                if (line(i:i) == quote) quote = ' '
+            else if (line(i:min(i + 1, n)) == COPEN) then
+                in_cmt = .true.
+                i = i + 2
+                cycle
+            else if ((line(i:i) == '"' .or. line(i:i) == "'") .and. .not. fortran_comment) then
+                quote = line(i:i)
+            else if (line(i:i) == '!' .and. .not. directive) then
+                fortran_comment = .true.
+            end if
+            res = res // line(i:i)
+            i = i + 1
+        end do
+        res = trim(res)
     end function
 end module
