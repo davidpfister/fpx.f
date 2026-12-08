@@ -83,9 +83,10 @@ implicit none;
 block; \
 integer :: nfailures = 0; \
 integer :: nsuccess = 0; \
-real, allocatable :: tic_case, toc_case; \
+real :: tic_case, toc_case; \
 character(:), allocatable :: testcase; \
 testcase = case; \
+call cpu_time(tic_case); \
 write(output_unit,'("[----------] Test ", A)', advance='no') testcase; \
 call flush(output_unit);write(output_unit,*) ''; \
 block
@@ -96,10 +97,6 @@ call flush(output_unit);write(output_unit,*) '';
 block; \
 character(*), parameter :: testname = MACRO_STRINGIFY(name); \
 real :: tic_assert, toc_assert; \
-if(.not. allocated(tic_case)) then ; \
-allocate(tic_case, toc_case); \
-call cpu_time(tic_case); \
-end if; \
 call cpu_time(tic_assert) ; \
 write(output_unit,'("[ RUN      ] ", A, ". ", A, " at line ", I0)', advance='no') testcase, testname, __LINE__ ; \
 call flush(output_unit);write(output_unit,*) '';
@@ -146,20 +143,36 @@ end program
   */
 # define EXPECT_TRUE(condition) \
 START_BLOCK(EXPECT_TRUE) \
-if(condition .eqv. .true.) then; \
-END_BLOCK(.true., condition, .false., *)
+block; \
+logical :: cond_; \
+cond_ = (condition); \
+if(cond_ .eqv. .true.) then; \
+END_BLOCK(.true., cond_, .false., *) \
+end block
 # define EXPECT_FALSE(condition) \
 START_BLOCK(EXPECT_FALSE) \
-if(condition .eqv. .false.) then; \
-END_BLOCK(.false., condition, .false., *)
+block; \
+logical :: cond_; \
+cond_ = (condition); \
+if(cond_ .eqv. .false.) then; \
+END_BLOCK(.false., cond_, .false., *) \
+end block
 # define ASSERT_TRUE(condition) \
 START_BLOCK(ASSERT_TRUE) \
-if(condition .eqv. .true.) then; \
-END_BLOCK(.true., condition, .true., *)
+block; \
+logical :: cond_; \
+cond_ = (condition); \
+if(cond_ .eqv. .true.) then; \
+END_BLOCK(.true., cond_, .true., *) \
+end block
 # define ASSERT_FALSE(condition) \
 START_BLOCK(ASSERT_FALSE) \
-if(condition .eqv. .false.) then; \
-END_BLOCK(.false., condition, .true., *)
+block; \
+logical :: cond_; \
+cond_ = (condition); \
+if(cond_ .eqv. .false.) then; \
+END_BLOCK(.false., cond_, .true., *) \
+end block
 /**
   * Macros for testing equalities and inequalities.
   *
