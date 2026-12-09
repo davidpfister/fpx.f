@@ -8,22 +8,22 @@ TESTPROGRAM(test_logging)
         use fpx_parser, only: preprocess
         use, intrinsic :: iso_fortran_env, only: error_unit
 
-        type(diagnostic_report) :: diag
+        type(diagnostic_counts) :: counts
         character(256) :: line
         integer :: u, ios
 
         EXPECT_TRUE(verbose)
         EXPECT_EQ(diagnostic_unit, error_unit)
 
-        call reset_diagnostics()
-        diag = diagnostic_report(LEVEL_ERROR, message='an error')
-        diag = diagnostic_report(LEVEL_WARNING, message='a warning')
-        diag = diagnostic_report(LEVEL_NOTE, message='a note')
-        EXPECT_EQ(error_count, 1)
-        EXPECT_EQ(warning_count, 1)
-        call reset_diagnostics()
-        EXPECT_EQ(error_count, 0)
-        EXPECT_EQ(warning_count, 0)
+        ! Reported diagnostics are counted in the counts given, if any
+        verbose = .false.
+        call report(diagnostic_report(LEVEL_ERROR, message='an error'), '', counts=counts)
+        call report(diagnostic_report(LEVEL_WARNING, message='a warning'), '', counts=counts)
+        call report(diagnostic_report(LEVEL_NOTE, message='a note'), '', counts=counts)
+        call report(diagnostic_report(LEVEL_ERROR, message='not counted'), '')
+        verbose = .true.
+        EXPECT_EQ(counts%errors, 1)
+        EXPECT_EQ(counts%warnings, 1)
 
         open(newunit=u, status='scratch', action='readwrite')
         diagnostic_unit = u
@@ -48,10 +48,10 @@ TESTPROGRAM(test_logging)
         open(newunit=u, status='scratch', action='readwrite')
         diagnostic_unit = u
         nocolor = .true.
-        call preprocess('warning_directive.F90', 'warning_directive.out')
+        call preprocess('warning_directive.F90', 'warning_directive.out', counts)
         diagnostic_unit = error_unit
-        EXPECT_EQ(warning_count, 1)
-        EXPECT_EQ(error_count, 0)
+        EXPECT_EQ(counts%warnings, 1)
+        EXPECT_EQ(counts%errors, 0)
         rewind(u)
         read(u, '(A)', iostat=ios) line
         EXPECT_EQ(ios, 0)
@@ -91,6 +91,7 @@ TESTPROGRAM(test_logging)
         character(:), allocatable :: rest
         integer :: k, u, ios, bar
         logical :: verbose_saved
+        type(diagnostic_counts) :: counts
 
         verbose_saved = verbose
         do k = 1, ncases
@@ -106,9 +107,9 @@ TESTPROGRAM(test_logging)
             close(u)
 
             verbose = .false.
-            call preprocess('unclosed_call.F90', 'unclosed_call.out')
+            call preprocess('unclosed_call.F90', 'unclosed_call.out', counts)
             verbose = verbose_saved
-            EXPECT_EQ(error_count, errors(k))
+            EXPECT_EQ(counts%errors, errors(k))
 
             open(newunit=u, file='unclosed_call.out', status='old', action='read')
             rest = trim(outputs(k))
@@ -143,6 +144,7 @@ TESTPROGRAM(test_logging)
         character(256) :: line
         integer :: u, uin, ios
         logical :: opened, verbose_saved, forloop_saved
+        type(diagnostic_counts) :: counts
 
         open(newunit=u, file='parser_api.F90', status='replace', action='write')
         write(u, '(A)') 'kept = 1'
@@ -172,9 +174,9 @@ TESTPROGRAM(test_logging)
         open(newunit=u, status='scratch', action='readwrite')
         diagnostic_unit = u
         nocolor = .true.
-        call preprocess('parser_api.F90', 'no_such_dir/parser_api.out')
+        call preprocess('parser_api.F90', 'no_such_dir/parser_api.out', counts)
         diagnostic_unit = error_unit
-        EXPECT_EQ(error_count, 1)
+        EXPECT_EQ(counts%errors, 1)
         rewind(u)
         read(u, '(A)', iostat=ios) line
         EXPECT_STREQ(trim(line), 'error: Error opening output file: no_such_dir/parser_api.out')
@@ -213,6 +215,7 @@ TESTPROGRAM(test_logging)
 
         character(256) :: line
         integer :: u, ios
+        type(diagnostic_counts) :: counts
 
         open(newunit=u, file='error_directive.F90', status='replace', action='write')
         write(u, '(A)') '#error"no blank before the message"'
@@ -221,9 +224,9 @@ TESTPROGRAM(test_logging)
         open(newunit=u, status='scratch', action='readwrite')
         diagnostic_unit = u
         nocolor = .true.
-        call preprocess('error_directive.F90', 'error_directive.out')
+        call preprocess('error_directive.F90', 'error_directive.out', counts)
         diagnostic_unit = error_unit
-        EXPECT_EQ(error_count, 1)
+        EXPECT_EQ(counts%errors, 1)
         rewind(u)
         read(u, '(A)', iostat=ios) line
         EXPECT_STREQ(trim(line), 'error: "no blank before the message"')
@@ -249,6 +252,7 @@ TESTPROGRAM(test_logging)
         character(256) :: d, t, ts
         character(:), allocatable :: msg
         integer :: u, ios, values(8), day
+        type(diagnostic_counts) :: counts
 
         open(newunit=u, file='low_priority.F90', status='replace', action='write')
         write(u, '(A)') '#undef NEVER_DEFINED'
@@ -256,9 +260,9 @@ TESTPROGRAM(test_logging)
         write(u, '(A)') '__TIME__'
         write(u, '(A)') '__TIMESTAMP__'
         close(u)
-        call preprocess('low_priority.F90', 'low_priority.out')
-        EXPECT_EQ(warning_count, 0)
-        EXPECT_EQ(error_count, 0)
+        call preprocess('low_priority.F90', 'low_priority.out', counts)
+        EXPECT_EQ(counts%warnings, 0)
+        EXPECT_EQ(counts%errors, 0)
         open(newunit=u, file='low_priority.out', status='old', action='read')
         read(u, '(A)', iostat=ios) d
         read(u, '(A)', iostat=ios) t
@@ -306,6 +310,7 @@ TESTPROGRAM(test_logging)
         character(8000) :: buf
         logical :: overflow
         integer :: u, ios, k, v
+        type(diagnostic_counts) :: counts
 
         ! B36: insert keeps every element and puts the new one in place
         allocate(macros(0))
@@ -358,14 +363,16 @@ TESTPROGRAM(test_logging)
         write(u, '(A)') '#endif'
         write(u, '(A)') '#undef X // comment'
         close(u)
-        call preprocess('review_priority.F90', 'review_priority.out')
-        EXPECT_EQ(warning_count, 0)
+        call preprocess('review_priority.F90', 'review_priority.out', counts)
+        EXPECT_EQ(counts%warnings, 0)
         open(newunit=u, file='review_priority.F90', status='replace', action='write')
         write(u, '(A)') '#ifdef X Y'
         write(u, '(A)') '#endif'
         close(u)
-        call preprocess('review_priority.F90', 'review_priority.out')
-        EXPECT_EQ(warning_count, 1)
+        verbose = .false.
+        call preprocess('review_priority.F90', 'review_priority.out', counts)
+        verbose = .true.
+        EXPECT_EQ(counts%warnings, 1)
         open(newunit=u, file='review_priority.out', status='old')
         close(u, status='delete')
         open(newunit=u, file='review_priority.F90', status='old')
@@ -413,6 +420,84 @@ TESTPROGRAM(test_logging)
         open(newunit=u, file='source_name.F90', status='old')
         close(u, status='delete')
         EXPECT_STREQ(trim(line), 'f = "source_name.F90"')
+    END_TEST
+
+    ! Runs share no state: sources preprocessed by the threads of an OpenMP
+    ! loop (serially when OpenMP is off) give the same output and the same
+    ! diagnostic counts as when they are preprocessed one after the other.
+    TEST('test_parallel_runs')
+        use fpx_logging
+        use fpx_parser, only: preprocess
+        use test_utils, only: getlines
+
+        integer, parameter :: nfiles = 16, nlines = 16
+        character(256) :: ref(nlines, nfiles)
+        character(256), allocatable :: lines(:)
+        character(32) :: src(nfiles), dst(nfiles)
+        type(diagnostic_counts) :: ref_counts(nfiles), counts(nfiles)
+        integer :: nref(nfiles)
+        logical :: verbose_saved
+        integer :: i, j, u
+
+        do i = 1, nfiles
+            write(src(i), '(A,I0,A)') 'parallel_', i, '.F90'
+            write(dst(i), '(A,I0,A)') 'parallel_', i, '.out'
+            open(newunit=u, file=src(i), status='replace', action='write')
+            write(u, '(A,I0)') '#define N ', i
+            write(u, '(A)') '#define ADD(a, b) a + b'
+            write(u, '(A)') '#if N % 2 == 0'
+            write(u, '(A)') 'x = ADD(N, &'
+            write(u, '(A)') '        1)'
+            write(u, '(A)') '#else'
+            write(u, '(A)') 'y = N * ' // char(92)
+            write(u, '(A)') '    2'
+            write(u, '(A)') '#endif'
+            write(u, '(A)') '#for k in [1, 2]'
+            write(u, '(A)') 'z = ${k} + N'
+            write(u, '(A)') '#endfor'
+            write(u, '(A)') '#if N % 5 == 0'
+            write(u, '(A)') '#error "multiple of five"'
+            write(u, '(A)') '#elif N % 3 == 0'
+            write(u, '(A)') '#warning "multiple of three"'
+            write(u, '(A)') '#endif'
+            write(u, '(A)') '/* open comment'
+            close(u)
+        end do
+
+        verbose_saved = verbose
+        verbose = .false.
+        do i = 1, nfiles
+            call preprocess(src(i), dst(i), ref_counts(i))
+            call getlines(dst(i), lines, keepall=.true.)
+            nref(i) = min(size(lines), nlines)
+            ref(:nref(i), i) = lines(:nref(i))
+        end do
+        !$omp parallel do schedule(dynamic)
+        do i = 1, nfiles
+            call preprocess(src(i), dst(i), counts(i))
+        end do
+        !$omp end parallel do
+        verbose = verbose_saved
+
+        do i = 1, nfiles
+            call getlines(dst(i), lines, keepall=.true.)
+            EXPECT_EQ(size(lines), nref(i))
+            do j = 1, min(size(lines), nref(i))
+                EXPECT_STREQ(trim(lines(j)), trim(ref(j, i)))
+            end do
+            EXPECT_EQ(counts(i)%errors, ref_counts(i)%errors)
+            EXPECT_EQ(counts(i)%warnings, ref_counts(i)%warnings)
+            ! the unterminated comment, plus the #error of multiples of five
+            EXPECT_EQ(counts(i)%errors, merge(2, 1, mod(i, 5) == 0))
+            EXPECT_EQ(counts(i)%warnings, merge(1, 0, mod(i, 3) == 0 .and. mod(i, 5) /= 0))
+            open(newunit=u, file=dst(i), status='old')
+            close(u, status='delete')
+            open(newunit=u, file=src(i), status='old')
+            close(u, status='delete')
+        end do
+        EXPECT_STREQ(trim(ref(1, 2)), 'x = 2 + 1')
+        EXPECT_STREQ(trim(ref(1, 3)), 'y = 3 * 2')
+        EXPECT_STREQ(trim(ref(2, 3)), 'z = 1 + 3')
     END_TEST
 
     TEST('test_logging')

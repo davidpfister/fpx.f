@@ -71,6 +71,7 @@ module fpx_include
     use fpx_macro
     use fpx_global
     use fpx_context
+    use fpx_state, only: run_state, read_unit
 
     implicit none; private
 
@@ -99,23 +100,24 @@ contains
     !! @param[in] preprocess   Procedure pointer to the main line-by-line preprocessor
     !! @param[inout] macros    Current macro table (shared across recursion levels)
     !! @param[in] token        Usually 'include' - the directive keyword
+    !! @param[inout] st        State of the run (include chain)
     !!
     !! @ingroup group_include
-    recursive subroutine handle_include(ctx, ounit, preprocess, macros, token)
+    recursive subroutine handle_include(ctx, ounit, preprocess, macros, token, st)
         type(context), intent(in)               :: ctx
         integer, intent(in)                     :: ounit
         procedure(read_unit)                    :: preprocess
         type(macro), allocatable, intent(inout) :: macros(:)
         character(*), intent(in)                :: token
+        type(run_state), intent(inout), target  :: st
         !private
-        type(string), allocatable, save :: include_stack(:)
         character(:), allocatable :: include_file
-        character(:), allocatable :: dir, ifile
+        character(:), allocatable :: dir, ifile, base
         integer :: i, iunit, ierr, pos, include_type, closing
         logical :: exists
 
         ! Extract the directory of the parent file
-        dir = dirpath(ctx%path)
+        call split_path(ctx%path, dir, base)
         ! Find the position after the #include token
         pos = index(lowercase(ctx%content), token) + len(token)
         include_file = trim(adjustl(ctx%content(pos:)))
@@ -125,12 +127,12 @@ contains
             include_type = INCLUDE_TYPE_LOCAL
             closing = index(include_file(2:), '"')
             if (closing == 0) then
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='Malformed #include directive', &
                         label=label_type('Missing closing quotation mark', &
                         index(ctx%content,'"'),1), &
                         source=trim(ctx%path)), &
-                        ctx%content, ctx%line))
+                        ctx%content, ctx%line, counts=ctx%counts)
                 return
             end if
             include_file = include_file(2:closing)
@@ -138,23 +140,23 @@ contains
             include_type = INCLUDE_TYPE_SYSTEM
             closing = index(include_file(2:), '>')
             if (closing == 0) then
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='Malformed #include directive', &
                         label=label_type('Missing closing quotation mark', &
                         index(ctx%content,'"'),1), &
                         source=trim(ctx%path)), &
-                        ctx%content, ctx%line))
+                        ctx%content, ctx%line, counts=ctx%counts)
                 return
             end if
             include_file = include_file(2:closing)
         else
             ! Malformed include directive
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Malformed #include directive', &
                     label=label_type('Filepath should either be delimited by "<...>" or "..."', index(ctx%content, include_file), &
                     len(include_file)), &
                     source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
+                    ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
 
@@ -165,12 +167,12 @@ contains
             if (exists) then
                 include_file = ifile
             else
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='File not found', &
                         label=label_type('Cannot find include file ' // trim(include_file), index(ctx%content, include_file), &
                         len(include_file)), &
                         source=trim(ctx%path)), &
-                        ctx%content, ctx%line))
+                        ctx%content, ctx%line, counts=ctx%counts)
                 return
             end if
         else
@@ -178,7 +180,7 @@ contains
             exists = .false.
             ! For quoted includes (#include "file"), search parent directory first
             if (include_type == INCLUDE_TYPE_LOCAL) then
-                ifile = join(dir, include_file)
+                call join_to(ifile, dir, include_file)
                 inquire(file=ifile, exist=exists)
                 if (exists) then
                     include_file = ifile
@@ -188,7 +190,7 @@ contains
             ! If not found yet, search user-specified include directories (-I paths)
             if (.not. exists .and. allocated(global%includedir)) then
                 do i = 1, size(global%includedir)
-                    ifile = join(global%includedir(i), include_file)
+                    call join_to(ifile, global%includedir(i)%chars, include_file)
                     inquire(file=ifile, exist=exists)
                     if (exists) then
                         include_file = ifile
@@ -204,10 +206,11 @@ contains
 
                     ipaths = get_system_paths()
                     do i = 1, size(ipaths)
-                        ifile = join(ipaths(i), include_file)
+                        call join_to(ifile, ipaths(i), include_file)
                         inquire(file=ifile, exist=exists)
                         if (exists) then
                             include_file = ifile
+                            exit
                         end if
                     end do
                 end block
@@ -215,7 +218,8 @@ contains
 
             ! If still not found, try current working directory as last resort
             if (.not. exists) then
-                ifile = join(cwd(), include_file)
+                call cwd_to(base)
+                call join_to(ifile, base, include_file)
                 inquire(file=ifile, exist=exists)
                 if (exists) then
                     include_file = ifile
@@ -224,49 +228,49 @@ contains
 
             ! If file was not found anywhere, report error
             if (.not. exists) then
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='File not found', &
                         label=label_type('Cannot find include file ' // trim(include_file), index(ctx%content, include_file), len(&
                         include_file)), &
                         source=trim(ctx%path)), &
-                        ctx%content, ctx%line))
+                        ctx%content, ctx%line, counts=ctx%counts)
                 return
             end if
         end if
 
-        if (.not. allocated(include_stack)) allocate(include_stack(0))
+        if (.not. allocated(st%include_stack)) allocate(st%include_stack(0))
 
-        if (include_stack .contains. include_file) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+        if (st%include_stack .contains. include_file) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Recursive include detected', &
                     label=label_type('File already included in current include chain', &
                                     index(ctx%content, trim(include_file)), &
                                     len_trim(include_file)), &
                     source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
+                    ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
 
         ! Open and preprocess the include file
         open(newunit=iunit, file=include_file, status='old', action='read', iostat=ierr)
         if (ierr /= 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='File not found', &
                     label=label_type('Cannot open include file ' // trim(include_file), index(ctx%content, include_file), len(&
                     include_file)), &
                     source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
+                    ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
 
-        include_stack = [include_stack, string(include_file)]
+        st%include_stack = [st%include_stack, string(include_file)]
 
-        call preprocess(iunit, ounit, macros, .true.)
+        call preprocess(iunit, ounit, macros, .true., st)
         close(iunit)
-        if (size(include_stack) > 1) then
-            include_stack = include_stack(:size(include_stack)-1)
+        if (size(st%include_stack) > 1) then
+            st%include_stack = st%include_stack(:size(st%include_stack)-1)
         else
-            deallocate(include_stack)
+            deallocate(st%include_stack)
         end if
     end subroutine
 
@@ -276,7 +280,10 @@ contains
     !!
     !! @ingroup group_include
     function get_system_paths() result(paths)
-        character(:), allocatable :: paths(:)
+        ! Not deferred-length: gfortran keeps the length of a deferred-length
+        ! function result in a static variable of the caller, which threads
+        ! would share (GCC PR 113797).
+        character(MAX_PATH_LEN), allocatable :: paths(:)
         !private
         character(:), allocatable :: path_env, tmp(:)
         integer :: lpath, i, n_paths, start_pos, end_pos, count
@@ -292,7 +299,7 @@ contains
         ! Get INCLUDE environment variable length
         call get_environment_variable('INCLUDE', length=lpath)
         if (lpath <= 0) then
-            allocate(character(len=0) :: paths(0)); return
+            allocate(paths(0)); return
         end if
 
         ! Allocate and retrieve INCLUDE value
@@ -329,10 +336,10 @@ contains
 
         ! Allocate result array with actual count
         if (count > 0) then
-            allocate(character(len=MAX_PATH_LEN) :: paths(count))
+            allocate(paths(count))
             paths(:) = tmp(1:count)
         else
-            allocate(character(len=0) :: paths(0))
+            allocate(paths(0))
         end if
     end function
 

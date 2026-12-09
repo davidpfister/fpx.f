@@ -41,7 +41,7 @@ console(main)
     main(args)
         use, intrinsic :: iso_fortran_env, only: stdout => output_unit, stderr => error_unit, stdin => input_unit
         use fpx_macro
-        use fpx_logging, only: nocolor, verbose, error_count
+        use fpx_logging, only: nocolor, verbose, diagnostic_counts
         use fpx_parser
         use fpx_string
         use fpx_os
@@ -50,6 +50,7 @@ console(main)
         character(:), allocatable :: infile, outfile
         character(:), allocatable :: opt, val, name, errmsg
         character(32) :: version
+        type(diagnostic_counts) :: counts
         ! The version comes as integers from the build (fpm.toml): a quoted
         ! string macro loses its quotes in the shell on Linux and macOS.
 #if defined(_VERSION_MAJOR) && defined(_VERSION_MINOR) && defined(_VERSION_PATCH)
@@ -230,13 +231,13 @@ console(main)
 
         if (allocated(infile)) then
             if (allocated(outfile)) then
-                call preprocess(trim(infile), trim(outfile))
+                call preprocess(trim(infile), trim(outfile), counts)
             else
-                call preprocess(trim(infile), stdout)
+                call preprocess(trim(infile), stdout, counts)
             end if
         else
             if (allocated(outfile)) then
-                call preprocess(stdin, trim(outfile))
+                call preprocess(stdin, trim(outfile), counts)
             else
                 global%interactive = .true.
 
@@ -252,7 +253,7 @@ console(main)
 
         ! Report failure to the caller (build systems, scripts) when any error
         ! diagnostic was emitted, even if the output was written.
-        if (.not. global%interactive .and. error_count > 0) stop 1, quiet = .true.
+        if (.not. global%interactive .and. counts%errors > 0) stop 1, quiet = .true.
 
     endmain
 

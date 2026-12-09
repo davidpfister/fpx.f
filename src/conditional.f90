@@ -33,9 +33,10 @@
 !! all remaining `#elif`, `#elifdef`, `#elifndef`, and `#else`
 !! directives belonging to the same group are ignored.
 !!
-!! Internally, the module maintains a stack of conditional states
-!! (`cond_stack`) together with the current nesting depth
-!! (`cond_depth`). The helper function `is_active()` determines
+!! The stack of conditional states and the current nesting depth are held
+!! in a @link fpx_state::conditional_state conditional_state @endlink
+!! object that belongs to the preprocessing run and is passed to every
+!! handler. The helper function `is_active()` determines
 !! whether the current source line belongs to an active branch and
 !! therefore should be processed by the remainder of the preprocessor.
 !!
@@ -127,9 +128,10 @@ module fpx_conditional
     use fpx_constants
     use fpx_logging
     use fpx_string
-    use fpx_macro, only: macro, is_defined, directive_name
+    use fpx_macro, only: macro, is_defined, directive_name_to
     use fpx_operators, only: evaluate_expression
     use fpx_context
+    use fpx_state, only: conditional_state
 
     implicit none; private
 
@@ -142,46 +144,6 @@ module fpx_conditional
             handle_elifdef, &
             handle_elifndef, &
             is_active
-
-    !> State associated with a single conditional nesting level.
-    !!
-    !! Each `#if` directive pushes one instance of this type onto
-    !! `cond_stack`, and the corresponding `#endif` removes it.
-    !!
-    !! The combination of `active` and `has_met` implements the
-    !! standard first-match semantics of conditional preprocessing.
-    !!
-    !! @section cond_state_constructors Constructors
-    !!
-    !! @b Constructor
-    !! @code{.f90} type(cond_state) function cond_state(logical active, logical has_met) @endcode
-    !! @param[in] active
-    !!   Whether the current branch is active and should emit code.
-    !! @param[in] has_met
-    !!   Whether a previous branch in the same conditional group
-    !!   has already evaluated to true.
-    !! @return A newly constructed conditional state object.
-    !! @ingroup group_conditional
-    type, public :: cond_state
-        logical, public :: active
-        logical, public :: has_met
-    end type
-
-    !> @brief Global stack of conditional states (depth-limited)
-    !! Entry `k + 1` holds nesting level `k`; entry 1 is the top level.
-    !! @ingroup group_conditional
-    type(cond_state), public :: cond_stack(MAX_COND_DEPTH + 1)
-
-    !> @brief Current nesting depth of conditional directives (0 = outside any #if)
-    !! @ingroup group_conditional
-    integer, public :: cond_depth = 0
-
-    !> @brief Number of conditional levels opened beyond `MAX_COND_DEPTH`
-    !! They are not on the stack: their content is inactive, their `#elif`
-    !! and `#else` are ignored, and their `#endif` only closes them, so that
-    !! the stack stays balanced.
-    !! @ingroup group_conditional
-    integer, public :: cond_overflow = 0
 
 contains
 
@@ -197,14 +159,16 @@ contains
     !! @return
     !! `.true.` if the current line belongs to an active branch;
     !! `.false.` otherwise.
+    !! @param[in] cs Conditional state of the run
     !!
     !! @ingroup group_conditional
-    logical function is_active() result(res)
+    logical function is_active(cs) result(res)
+        type(conditional_state), intent(in) :: cs
         integer :: i
-        res = cond_overflow == 0
+        res = cs%overflow == 0
         if (.not. res) return
-        do i = 1, cond_depth + 1
-            if (.not. cond_stack(i)%active) then
+        do i = 1, cs%depth + 1
+            if (.not. cs%stack(i)%active) then
                 res = .false.
                 exit
             end if
@@ -217,79 +181,85 @@ contains
     !! @param[in] ctx       Context source line containing the directive
     !! @param[inout] macros    Current macro table
     !! @param[in] token     Usually 'if'
+    !! @param[inout] cs     Conditional state of the run
     !!
     !! @ingroup group_conditional
-    subroutine handle_if(ctx, macros, token)
+    subroutine handle_if(ctx, macros, token, cs)
         type(context), intent(in)               :: ctx
         type(macro), allocatable, intent(inout) :: macros(:)
         character(*), intent(in)                :: token
+        type(conditional_state), intent(inout)  :: cs
         !private
         character(:), allocatable :: expr
         logical :: result, parent_active
         integer :: pos
 
-        if (too_deep(ctx)) return
+        if (too_deep(ctx, cs)) return
 
         ! Inside a skipped block the expression is not evaluated (as in C),
         ! so it can neither fail nor matter.
-        parent_active = is_active()
+        parent_active = is_active(cs)
         result = .false.
         if (parent_active) then
             pos = index(lowercase(ctx%content), token) + len(token)
             expr = trim(adjustl(ctx%content(pos:)))
             result = evaluate_expression(expr, macros, ctx)
         end if
-        cond_depth = cond_depth + 1
-        cond_stack(cond_depth + 1)%active = result .and. parent_active
-        cond_stack(cond_depth + 1)%has_met = result
+        cs%depth = cs%depth + 1
+        cs%stack(cs%depth + 1)%active = result .and. parent_active
+        cs%stack(cs%depth + 1)%has_met = result
     end subroutine
 
     !> Process #ifdef - test if a macro is defined
     !! @param[in] ctx       Context source line containing the directive
     !! @param[in] macros    Current macro table
     !! @param[in] token     Usually 'ifdef'
+    !! @param[inout] cs     Conditional state of the run
     !!
     !! @ingroup group_conditional
-    subroutine handle_ifdef(ctx, macros, token)
+    subroutine handle_ifdef(ctx, macros, token, cs)
         type(context), intent(in)       :: ctx
         type(macro), intent(in)         :: macros(:)
         character(*), intent(in)        :: token
+        type(conditional_state), intent(inout)  :: cs
         !private
         character(:), allocatable :: name
         logical :: defined, parent_active
 
-        if (too_deep(ctx)) return
+        if (too_deep(ctx, cs)) return
 
-        name = directive_name(ctx, token)
+        call directive_name_to(name, ctx, token)
         defined = is_defined(name, macros)
-        parent_active = is_active()
-        cond_depth = cond_depth + 1
-        cond_stack(cond_depth + 1)%active = defined .and. parent_active
-        cond_stack(cond_depth + 1)%has_met = defined
+        parent_active = is_active(cs)
+        cs%depth = cs%depth + 1
+        cs%stack(cs%depth + 1)%active = defined .and. parent_active
+        cs%stack(cs%depth + 1)%has_met = defined
     end subroutine
 
     !> Process #ifndef - test if a macro is NOT defined
     !! @param[in] ctx       Context source line containing the directive
     !! @param[in] macros    Current macro table
     !! @param[in] token     Usually 'ifndef'
+    !! @param[inout] cs     Conditional state of the run
     !!
     !! @ingroup group_conditional
-    subroutine handle_ifndef(ctx, macros, token)
+    subroutine handle_ifndef(ctx, macros, token, cs)
         type(context), intent(in)       :: ctx
         type(macro), intent(in)         :: macros(:)
         character(*), intent(in)        :: token
+        type(conditional_state), intent(inout)  :: cs
         !private
         character(:), allocatable :: name
         logical :: defined, parent_active
 
-        if (too_deep(ctx)) return
+        if (too_deep(ctx, cs)) return
 
-        name = directive_name(ctx, token)
+        call directive_name_to(name, ctx, token)
         defined = is_defined(name, macros)
-        parent_active = is_active()
-        cond_depth = cond_depth + 1
-        cond_stack(cond_depth + 1)%active = (.not. defined) .and. parent_active
-        cond_stack(cond_depth + 1)%has_met = .not. defined
+        parent_active = is_active(cs)
+        cs%depth = cs%depth + 1
+        cs%stack(cs%depth + 1)%active = (.not. defined) .and. parent_active
+        cs%stack(cs%depth + 1)%has_met = .not. defined
     end subroutine
 
     !> Process #elif - alternative branch after #if/#elif
@@ -297,41 +267,43 @@ contains
     !! @param[in] ctx       Context source line containing the directive
     !! @param[inout] macros    Current macro table
     !! @param[in] token     Usually 'elif'
+    !! @param[inout] cs     Conditional state of the run
     !!
     !! @ingroup group_conditional
-    subroutine handle_elif(ctx, macros, token)
+    subroutine handle_elif(ctx, macros, token, cs)
         type(context), intent(in)               :: ctx
         type(macro), allocatable, intent(inout) :: macros(:)
         character(*), intent(in)                :: token
+        type(conditional_state), intent(inout)  :: cs
         !private
         character(:), allocatable :: expr
         logical :: result, parent_active
         integer :: pos
 
-        if (cond_overflow > 0) return
-        if (cond_depth == 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+        if (cs%overflow > 0) return
+        if (cs%depth == 0) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
                     label=label_type('#elif without matching #if', 1, len_trim(ctx%content)), &
                     source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
+                    ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
 
-        parent_active = cond_depth == 0 .or. cond_stack(cond_depth)%active
+        parent_active = cs%depth == 0 .or. cs%stack(cs%depth)%active
         ! Only evaluated when it can select this branch (as in C): the
         ! enclosing block is active and no earlier branch was taken.
         result = .false.
-        if (parent_active .and. .not. cond_stack(cond_depth + 1)%has_met) then
+        if (parent_active .and. .not. cs%stack(cs%depth + 1)%has_met) then
             pos = index(lowercase(ctx%content), token) + len(token)
             expr = trim(adjustl(ctx%content(pos:)))
             result = evaluate_expression(expr, macros, ctx)
         end if
-        if (.not. cond_stack(cond_depth + 1)%has_met) then
-            cond_stack(cond_depth + 1)%active = result .and. parent_active
-            if (result) cond_stack(cond_depth + 1)%has_met = .true.
+        if (.not. cs%stack(cs%depth + 1)%has_met) then
+            cs%stack(cs%depth + 1)%active = result .and. parent_active
+            if (result) cs%stack(cs%depth + 1)%has_met = .true.
         else
-            cond_stack(cond_depth + 1)%active = .false.
+            cs%stack(cs%depth + 1)%active = .false.
         end if
     end subroutine
 
@@ -339,34 +311,36 @@ contains
     !! @param[in] ctx       Context source line containing the directive
     !! @param[in] macros    Current macro table
     !! @param[in] token     Usually 'elifdef'
+    !! @param[inout] cs     Conditional state of the run
     !!
     !! @ingroup group_conditional
-    subroutine handle_elifdef(ctx, macros, token)
+    subroutine handle_elifdef(ctx, macros, token, cs)
         type(context), intent(in)       :: ctx
         type(macro), intent(in)         :: macros(:)
         character(*), intent(in)        :: token
+        type(conditional_state), intent(inout)  :: cs
         !private
         character(:), allocatable :: name
         logical :: defined, parent_active
 
-        if (cond_overflow > 0) return
-        if (cond_depth == 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+        if (cs%overflow > 0) return
+        if (cs%depth == 0) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
                     label=label_type('#elifdef without matching #if', 1, len_trim(ctx%content)), &
                     source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
+                    ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
 
-        name = directive_name(ctx, token)
+        call directive_name_to(name, ctx, token)
         defined = is_defined(name, macros)
-        parent_active = cond_depth == 0 .or. cond_stack(cond_depth)%active
-        if (.not. cond_stack(cond_depth + 1)%has_met) then
-            cond_stack(cond_depth + 1)%active = defined .and. parent_active
-            if (defined) cond_stack(cond_depth + 1)%has_met = .true.
+        parent_active = cs%depth == 0 .or. cs%stack(cs%depth)%active
+        if (.not. cs%stack(cs%depth + 1)%has_met) then
+            cs%stack(cs%depth + 1)%active = defined .and. parent_active
+            if (defined) cs%stack(cs%depth + 1)%has_met = .true.
         else
-            cond_stack(cond_depth + 1)%active = .false.
+            cs%stack(cs%depth + 1)%active = .false.
         end if
     end subroutine
 
@@ -374,111 +348,119 @@ contains
     !! @param[in] ctx       Context source line containing the directive
     !! @param[in] macros    Current macro table
     !! @param[in] token     Usually 'elifndef'
+    !! @param[inout] cs     Conditional state of the run
     !!
     !! @ingroup group_conditional
-    subroutine handle_elifndef(ctx, macros, token)
+    subroutine handle_elifndef(ctx, macros, token, cs)
         type(context), intent(in)       :: ctx
         type(macro), intent(in)         :: macros(:)
         character(*), intent(in)        :: token
+        type(conditional_state), intent(inout)  :: cs
         !private
         character(:), allocatable :: name
         logical :: defined, parent_active
 
-        if (cond_overflow > 0) return
-        if (cond_depth == 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+        if (cs%overflow > 0) return
+        if (cs%depth == 0) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
                     label=label_type('#elifndef without matching #if', 1, len_trim(ctx%content)), &
                     source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
+                    ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
 
-        name = directive_name(ctx, token)
+        call directive_name_to(name, ctx, token)
         defined = is_defined(name, macros)
-        parent_active = cond_depth == 0 .or. cond_stack(cond_depth)%active
-        if (.not. cond_stack(cond_depth + 1)%has_met) then
-            cond_stack(cond_depth + 1)%active = (.not. defined) .and. parent_active
-            if (.not. defined) cond_stack(cond_depth + 1)%has_met = .true.
+        parent_active = cs%depth == 0 .or. cs%stack(cs%depth)%active
+        if (.not. cs%stack(cs%depth + 1)%has_met) then
+            cs%stack(cs%depth + 1)%active = (.not. defined) .and. parent_active
+            if (.not. defined) cs%stack(cs%depth + 1)%has_met = .true.
         else
-            cond_stack(cond_depth + 1)%active = .false.
+            cs%stack(cs%depth + 1)%active = .false.
         end if
     end subroutine
 
     !> Process #else - final fallback branch
     !! Activates only if no previous #if/#elif branch was true.
     !! @param[in] ctx  Context (for error messages)
+    !! @param[inout] cs Conditional state of the run
     !!
     !! @ingroup group_conditional
-    subroutine handle_else(ctx)
-        type(context), intent(in) :: ctx
+    subroutine handle_else(ctx, cs)
+        type(context), intent(in)               :: ctx
+        type(conditional_state), intent(inout)  :: cs
         !private
         logical :: parent_active
 
-        if (cond_overflow > 0) return
-        if (cond_depth == 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+        if (cs%overflow > 0) return
+        if (cs%depth == 0) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
                     label=label_type('#else without matching #if', 1, len_trim(ctx%content)), &
                     source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
+                    ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
 
-        parent_active = cond_depth == 0 .or. cond_stack(cond_depth)%active
-        if (.not. cond_stack(cond_depth + 1)%has_met) then
-            cond_stack(cond_depth + 1)%active = parent_active
-            cond_stack(cond_depth + 1)%has_met = .true.
+        parent_active = cs%depth == 0 .or. cs%stack(cs%depth)%active
+        if (.not. cs%stack(cs%depth + 1)%has_met) then
+            cs%stack(cs%depth + 1)%active = parent_active
+            cs%stack(cs%depth + 1)%has_met = .true.
         else
-            cond_stack(cond_depth + 1)%active = .false.
+            cs%stack(cs%depth + 1)%active = .false.
         end if
     end subroutine
 
     !> Process #endif - end of conditional block
     !! Pops the top state from the stack. Reports error on unmatched #endif.
     !! @param[in] ctx  Context (for error messages)
+    !! @param[inout] cs Conditional state of the run
     !!
     !! @ingroup group_conditional
-    subroutine handle_endif(ctx)
-        type(context), intent(in) :: ctx
+    subroutine handle_endif(ctx, cs)
+        type(context), intent(in)               :: ctx
+        type(conditional_state), intent(inout)  :: cs
 
-        if (cond_overflow > 0) then
-            cond_overflow = cond_overflow - 1
+        if (cs%overflow > 0) then
+            cs%overflow = cs%overflow - 1
             return
         end if
-        if (cond_depth == 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+        if (cs%depth == 0) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
                     label=label_type('#endif without matching #if', 1, len_trim(ctx%content)), &
                     source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
+                    ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
-        cond_depth = cond_depth - 1
+        cs%depth = cs%depth - 1
     end subroutine
 
     !> Check whether a new conditional level would exceed `MAX_COND_DEPTH`.
     !!
-    !! If so, the level is counted in @ref cond_overflow instead of being
+    !! If so, the level is counted in `cs%overflow` instead of being
     !! pushed, and the error is reported for the first such level only.
     !!
     !! @param[in] ctx Context of the opening directive
+    !! @param[inout] cs Conditional state of the run
     !! @return        `.true.` if the level is not pushed on the stack
     !!
     !! @ingroup group_conditional
-    logical function too_deep(ctx) result(res)
-        type(context), intent(in) :: ctx
+    logical function too_deep(ctx, cs) result(res)
+        type(context), intent(in)               :: ctx
+        type(conditional_state), intent(inout)  :: cs
 
-        res = cond_overflow > 0 .or. cond_depth >= MAX_COND_DEPTH
+        res = cs%overflow > 0 .or. cs%depth >= MAX_COND_DEPTH
         if (.not. res) return
-        if (cond_overflow == 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+        if (cs%overflow == 0) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Conditional nesting too deep', &
                     label=label_type('More than the maximum nesting depth', 1, len_trim(ctx%content)), &
                     source=trim(ctx%path)), &
-                    ctx%content, ctx%line))
+                    ctx%content, ctx%line, counts=ctx%counts)
         end if
-        cond_overflow = cond_overflow + 1
+        cs%overflow = cs%overflow + 1
     end function
 
 end module

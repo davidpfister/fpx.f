@@ -54,10 +54,13 @@ module fpx_path
           is_absolute, &
           is_rooted, &
           filename, &
+          filename_to, &
+          join_to, &
           dirpath, &
           dirname, &
           split_path, &
           cwd, &
+          cwd_to, &
           chdir
 
     !! @cond
@@ -221,6 +224,22 @@ contains
         character(*), intent(in)        :: filepath
         character(:), allocatable       :: res
         logical, intent(in), optional   :: keepext
+
+        call filename_to(res, filepath, keepext)
+    end function
+
+    !> Same as @ref filename, with the result returned in `res`.
+    !!
+    !! The library calls the subroutine forms (`*_to`): gfortran keeps the
+    !! length of a deferred-length function result in a static variable of
+    !! the caller, which threads running at the same time would share
+    !! (GCC PR 113797).
+    !!
+    !! @ingroup group_path
+    pure subroutine filename_to(res, filepath, keepext)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: filepath
+        logical, intent(in), optional           :: keepext
         !private
         integer :: ipoint, islash
 
@@ -236,7 +255,7 @@ contains
         else
             res = filepath(islash + 1: ipoint - 1)
         end if
-    end function
+    end subroutine
 
     !> Implementation of @ref join for character arguments.
     !!
@@ -247,6 +266,18 @@ contains
         character(*), intent(in) :: path1
         character(*), intent(in) :: path2
         character(:), allocatable :: res
+
+        call join_to(res, path1, path2)
+    end function
+
+    !> Same as @ref join for character arguments, with the result returned
+    !! in `res` (see @ref filename_to).
+    !!
+    !! @ingroup group_path
+    pure subroutine join_to(res, path1, path2)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: path1
+        character(*), intent(in)                :: path2
         !private
         character(:), allocatable :: temp
 
@@ -254,7 +285,7 @@ contains
         if (temp(len(temp):len(temp)) == separator) temp = trim(temp(:len(temp) - 1))
 
         res = temp // separator // trim(adjustl(path2))
-    end function
+    end subroutine
 
     !> Implementation of @ref join for character arguments.
     !!
@@ -443,6 +474,16 @@ contains
     !! @ingroup group_path
     function cwd() result(res)
         character(:), allocatable :: res
+
+        call cwd_to(res)
+    end function
+
+    !> Same as @ref cwd, with the directory returned in `res` (see
+    !! @ref filename_to).
+    !!
+    !! @ingroup group_path
+    subroutine cwd_to(res)
+        character(:), allocatable, intent(out) :: res
         !private
         character(len=1, kind=c_char) :: buf(256)
         integer :: i, n
@@ -458,7 +499,7 @@ contains
         else
             res = ''
         end if
-    end function
+    end subroutine
 
     !> Changes the current working directory.
     !! This is a thin wrapper around the underlying C runtime

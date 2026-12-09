@@ -164,7 +164,6 @@ contains
         character(:), allocatable :: temp
         integer :: i, pos, len_expr
         logical :: in_word
-        logical, save :: in_comment
 
         if (allocated(tokens)) deallocate(tokens)
         allocate(tokens(MAX_TOKENS))

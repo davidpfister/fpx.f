@@ -161,7 +161,9 @@ module fpx_global
     !!
     !! - The settings remain active for the duration of the preprocessing session.
     !! - Components may be modified at any time before calling `preprocess`.
-    !! - The global instance is intended for single-threaded use.
+    !! - The settings are only read during preprocessing: several sources
+    !!   can be preprocessed at the same time (for instance by OpenMP
+    !!   threads), provided the settings are not changed meanwhile.
     !!
     !! @ingroup group_global
     type, public :: global_settings
@@ -192,4 +194,20 @@ module fpx_global
     !! @ingroup group_global
     type(global_settings), public :: global
 
+    public :: is_protected
+
+contains
+
+    !> Whether a name is protected from definition by `global%undef`.
+    !!
+    !! @param[in] name Macro name
+    !! @return         `.true.` if the name is in `global%undef`
+    !!
+    !! @ingroup group_global
+    logical function is_protected(name) result(res)
+        character(*), intent(in) :: name
+
+        res = .false.
+        if (allocated(global%undef)) res = global%undef .contains. name
+    end function
 end module

@@ -33,14 +33,21 @@
 !! Include files recursively invoke the same processing pipeline.
 !!
 !! @par Parser State
-!! The parser maintains module-level state describing:
-!! - current source file,
-!! - line continuation status,
-!! - comment state,
-!! - deferred reprocessing buffers,
-!! - interactive mode output state.
-!!
-!! This state is reset at the beginning of each top-level preprocessing run.
+!! The state of a run (current source file, line continuation status,
+!! comment state, deferred reprocessing buffers, open conditional and
+!! `#for` blocks, include chain and diagnostic counts) is held in a
+!! @link fpx_state::run_state run_state @endlink object that each
+!! top-level call of @ref preprocess creates and passes down. The module
+!! has no variable of its own, so that several sources can be preprocessed
+!! at the same time, for instance by the threads of an OpenMP loop:
+!! @code{.f90}
+!!    !$omp parallel do
+!!    do i = 1, size(files)
+!!        call preprocess(files(i)%chars, outputs(i)%chars, counts(i))
+!!    end do
+!! @endcode
+!! The options in @link fpx_global::global global @endlink are only read
+!! during a run: set them before the parallel region.
 !!
 !! The parser coordinates several specialized subsystems:
 !!
@@ -91,12 +98,11 @@
 !! @endcode
 module fpx_parser
     use, intrinsic :: iso_fortran_env, only: stdout => output_unit, iostat_end, iostat_eor, stdin => input_unit
-    use, intrinsic :: iso_c_binding, only: c_char, c_size_t, c_ptr, c_null_ptr, c_associated, c_funloc
     use fpx_constants
     use fpx_string
     use fpx_logging
     use fpx_macro
-    use fpx_compiler, only: get_compiler
+    use fpx_compiler, only: get_compiler_to
     use fpx_conditional
     use fpx_define
     use fpx_diagnostics
@@ -106,6 +112,7 @@ module fpx_parser
     use fpx_context
     use fpx_line
     use fpx_for
+    use fpx_state
 
     implicit none; private
 
@@ -121,6 +128,10 @@ module fpx_parser
     !! - unit to unit (most flexible, used internally for #include)
     !!
     !! @section preprocess_overloads Overloads
+    !!
+    !! Every overload takes an optional last argument `counts` of type
+    !! @link fpx_logging::diagnostic_counts diagnostic_counts @endlink, which
+    !! receives the number of errors and warnings reported by the run.
     !!
     !! @code{.f90}preprocess(character(*))@endcode
     !! Preprocess a source file and write to stdout.
@@ -142,21 +153,6 @@ module fpx_parser
         module procedure :: preprocess_unit_to_unit
     end interface
 
-    character(256) :: name                              !< Current source file name (without path)
-    logical        :: c_continue                        !< Flags for C-style continuation
-    logical        :: f_continue                        !< Flags for Fortran-style continuation
-    logical        :: in_comment                        !< Internal state flags
-    logical        :: reprocess                         !< Internal state flags
-    logical        :: stitch                            !< Internal state flags
-    logical        :: in_block_comment                  !< Inside a C block comment `/* ... */`
-    logical        :: in_loop_directive                 !< Inside a `#for` block
-    logical        :: at_end_of_file                    !< Processing the lines still pending at end of file
-    character(:), allocatable :: res                    !< Accumulated result line buffers
-    character(:), allocatable :: tmp                    !< Accumulated temporary line buffers
-    character(:), allocatable :: line                   !< Raw input line
-    character(:), allocatable :: continued_line         !< Raw and continued input line
-    integer :: iline                                    !< Current line number position
-    integer :: icontinuation                            !< Continuation position
     character(*), parameter :: IDENT_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_' !< Name characters
 
 contains
@@ -166,31 +162,32 @@ contains
     !! opens the output file if requested, and delegates to the unit-to-unit routine.
     !! @param[in] filepath   Path to the input source file
     !! @param[in] outputfile Optional path to the output file; if absent output goes to stdout
+    !! @param[out] counts   (optional) Number of errors and warnings reported
     !!
     !! @ingroup group_parser
-    subroutine preprocess_file(filepath, outputfile)
-        character(*), intent(in)            :: filepath
-        character(*), intent(in), optional  :: outputfile
+    subroutine preprocess_file(filepath, outputfile, counts)
+        character(*), intent(in)                        :: filepath
+        character(*), intent(in), optional              :: outputfile
+        type(diagnostic_counts), intent(out), optional  :: counts
         !private
         integer :: iunit, ierr, ounit
 
-        call reset_diagnostics()
         open(newunit=iunit, file=filepath, status='old', action='read', iostat=ierr)
         if (ierr /= 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Error opening input file: ' // trim(filepath), &
                     source=trim(filepath)), &
-                    ''))
+                    '', counts=counts)
             return
         end if
 
         if (present(outputfile)) then
             open(newunit=ounit, file=outputfile, status='replace', action='write', iostat=ierr)
             if (ierr /= 0) then
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='Error opening output file: ' // trim(outputfile), &
                         source=trim(outputfile)), &
-                        ''))
+                        '', counts=counts)
                 close(iunit)
                 return
             end if
@@ -198,7 +195,7 @@ contains
             ounit = stdout
         end if
 
-        call preprocess_unit_to_unit(iunit, ounit, filepath)
+        call preprocess_unit_to_unit(iunit, ounit, filepath, counts)
         close(iunit)
         if (ounit /= stdout) close(ounit)
     end subroutine
@@ -207,25 +204,26 @@ contains
     !! The input unit belongs to the caller and is left open.
     !! @param[in] iunit Input unit (must already be open for reading)
     !! @param[in] ofile Output filename
+    !! @param[out] counts (optional) Number of errors and warnings reported
     !!
     !! @ingroup group_parser
-    subroutine preprocess_unit_to_file(iunit, ofile)
-        integer, intent(in)         :: iunit
-        character(*), intent(in)    :: ofile
+    subroutine preprocess_unit_to_file(iunit, ofile, counts)
+        integer, intent(in)                             :: iunit
+        character(*), intent(in)                        :: ofile
+        type(diagnostic_counts), intent(out), optional  :: counts
         !private
         integer :: ierr, ounit
 
-        call reset_diagnostics()
         open(newunit=ounit, file=ofile, status='replace', action='write', iostat=ierr)
         if (ierr /= 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Error opening output file: ' // trim(ofile), &
                     source=trim(ofile)), &
-                    ''))
+                    '', counts=counts)
             return
         end if
 
-        call preprocess(iunit, ounit)
+        call preprocess_unit_to_unit(iunit, ounit, counts=counts)
         close(ounit)
     end subroutine
 
@@ -233,31 +231,32 @@ contains
     !! The output unit belongs to the caller and is left open.
     !! @param[in] ifile Input filename
     !! @param[in] ounit Output unit (already open for writing)
+    !! @param[out] counts (optional) Number of errors and warnings reported
     !!
     !! @ingroup group_parser
-    subroutine preprocess_file_to_unit(ifile, ounit)
-        character(*), intent(in)    :: ifile
-        integer, intent(in)         :: ounit
+    subroutine preprocess_file_to_unit(ifile, ounit, counts)
+        character(*), intent(in)                        :: ifile
+        integer, intent(in)                             :: ounit
+        type(diagnostic_counts), intent(out), optional  :: counts
         !private
         integer :: iunit, ierr
 
-        call reset_diagnostics()
         open(newunit=iunit, file=ifile, status='old', action='read', iostat=ierr)
         if (ierr /= 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Error opening input file: ' // trim(ifile), &
                     source=trim(ifile)), &
-                    ''))
+                    '', counts=counts)
             return
         end if
 
-        call preprocess_unit_to_unit(iunit, ounit, ifile)
+        call preprocess_unit_to_unit(iunit, ounit, ifile, counts)
         close(iunit)
     end subroutine
 
     !> Core preprocessing routine: read from iunit, write to ounit
-    !! Sets up a clean macro environment for the top-level file,
-    !! resets conditional compilation state, and calls the worker routine.
+    !! Sets up a clean macro environment and a new run state for the
+    !! top-level file, and calls the worker routine.
     !!
     !! A local copy of the global macro table is created so that
     !! preprocessing sessions remain isolated while preserving
@@ -270,49 +269,47 @@ contains
     !! @param[in] filepath (optional) Path the input was opened with, used for
     !!                     `__FILE__` and diagnostics. By default it is asked
     !!                     from the unit (`<stdin>` for standard input).
+    !! @param[out] counts  (optional) Number of errors and warnings reported
     !!
     !! @ingroup group_parser
-    subroutine preprocess_unit_to_unit(iunit, ounit, filepath)
-        integer, intent(in) :: iunit
-        integer, intent(in) :: ounit
-        character(*), intent(in), optional :: filepath
+    subroutine preprocess_unit_to_unit(iunit, ounit, filepath, counts)
+        integer, intent(in)                             :: iunit
+        integer, intent(in)                             :: ounit
+        character(*), intent(in), optional              :: filepath
+        type(diagnostic_counts), intent(out), optional  :: counts
         !private
         type(macro), allocatable :: macros(:)
+        type(run_state), target :: st
+        character(:), allocatable :: text
 
-        call reset_diagnostics()
         if (present(filepath)) then
-            name = source_name(filepath)
+            call source_name(text, filepath)
+            st%name = text
         else if (iunit == stdin) then
-            name = '<stdin>'
+            st%name = '<stdin>'
         else
-            inquire(unit=iunit, name=name)
-            name = source_name(name)
+            inquire(unit=iunit, name=st%name)
+            call source_name(text, st%name)
+            st%name = text
         end if
-        if (.not. allocated(global%macros)) allocate(global%macros(0))
-        allocate(macros(size_of(global%macros)), source=global%macros)
+        ! The settings are only read, so that runs can go on at the same time.
+        if (allocated(global%macros)) then
+            allocate(macros(size(global%macros)), source=global%macros)
+        else
+            allocate(macros(0))
+        end if
         ! __COMPILER__ is the compiler that runs fpx when fpx is the standalone
         ! preprocessor (FC, or the calling compiler), and the compiler that
         ! built fpx when it is used as a library.
-        if (global%extra_macros .and. .not. is_defined('__COMPILER__', macros)) &
-            call add(macros, '__COMPILER__', get_compiler(global%is_standalone))
-        if (.not. allocated(global%undef)) allocate(global%undef(0))
-        if (.not. allocated(global%includedir)) allocate(global%includedir(0))
+        if (global%extra_macros .and. .not. is_defined('__COMPILER__', macros)) then
+            call get_compiler_to(text, global%is_standalone)
+            call add(macros, '__COMPILER__', text)
+        end if
 
-        cond_depth = 0; cond_overflow = 0
-        cond_stack(1)%active = .true.
-        cond_stack(1)%has_met = .false.
-
-        ! Start from a clean state, whatever a previous call left behind
-        ! (for instance a file ending inside a comment or a #for block).
-        reprocess = .false.;  c_continue = .false.; f_continue = .false.
-        in_comment = .false.; stitch = .false.
-        in_block_comment = .false.; in_loop_directive = .false.; at_end_of_file = .false.
-        call reset_forloop()
-        icontinuation = 1; iline = 0
-        continued_line = ''; res = ''; tmp = ''; line = ''
-
-        call preprocess_unit(iunit, ounit, macros, .false.)
+        st%continued_line = ''; st%res = ''; st%tmp = ''; st%line = ''
+        call preprocess_unit(iunit, ounit, macros, .false., st)
         deallocate(macros)
+        if (present(counts)) counts = st%counts
     end subroutine
 
     !> Worker routine that reads lines, handles continuations, comments and directives
@@ -329,118 +326,126 @@ contains
     !! @param[in]    ounit       Output unit
     !! @param[inout] macros(:)   Current macro table (passed by value between include levels)
     !! @param[in]    from_include True if called recursively from #include
+    !! @param[inout] st          State of the run
     !!
     !! @ingroup group_parser
-    recursive subroutine preprocess_unit(iunit, ounit, macros, from_include)
+    recursive subroutine preprocess_unit(iunit, ounit, macros, from_include, st)
         integer, intent(in)                     :: iunit
         integer, intent(in)                     :: ounit
         type(macro), allocatable, intent(inout) :: macros(:)
         logical, intent(in)                     :: from_include
+        type(run_state), intent(inout), target  :: st
         !private
         integer :: ierr, n
-        character(len(name)) :: parent_name
+        character(len(st%name)) :: parent_name
+        character(:), allocatable :: out, text
         integer :: parent_line
         logical :: double_bs
 
         ! An included file has its own name and line numbers (__FILE__,
         ! __LINE__, diagnostics, and the directory of its own #include).
         if (from_include) then
-            parent_name = name; parent_line = iline
-            inquire(unit=iunit, name=name)
-            name = source_name(name)
-            iline = 0
+            parent_name = st%name; parent_line = st%iline
+            inquire(unit=iunit, name=st%name)
+            call source_name(text, st%name)
+            st%name = text
+            st%iline = 0
         end if
 
         do
             if (global%interactive) write(*, '(/a)', advance='no') ' [in]  '  ! Command line prompt
-            call read_line(iunit, line, ierr)
+            call read_line(iunit, st%line, ierr)
 
             if (global%interactive) then
-                if (line == '') exit
-                if (lowercase(trim(adjustl(line))) == 'quit') exit
+                if (st%line == '') exit
+                if (lowercase(trim(adjustl(st%line))) == 'quit') exit
             end if
             if (ierr /= 0) then
-                if (ierr == iostat_end .and. from_include) f_continue = tail(tmp) == '&'
+                if (ierr == iostat_end .and. from_include) st%f_continue = tail(st%tmp) == '&'
                 exit
             end if
-            iline = iline + 1
+            st%iline = st%iline + 1
 
-            if (c_continue) then
+            if (st%c_continue) then
                 ! The backslash-newline is removed and the leading blanks of the
                 ! next line are dropped, but blanks that separate two names or
                 ! numbers become one space, so that they are not glued into a
                 ! single token (a\ then '   b' gives 'a b', not 'ab').
-                icontinuation = min(icontinuation, len(continued_line))
-                if (icontinuation > 0 .and. len_trim(line) > 0 .and. verify(line(1:1), ' ' // achar(9)) == 0) then
-                    if (verify(continued_line(icontinuation:icontinuation), IDENT_CHARS) == 0 .and. &
-                            verify(head(adjustl(line)), IDENT_CHARS) == 0) then
-                        continued_line = continued_line(:icontinuation) // ' '
-                        icontinuation = icontinuation + 1
+                st%icontinuation = min(st%icontinuation, len(st%continued_line))
+                if (st%icontinuation > 0 .and. len_trim(st%line) > 0 .and. verify(st%line(1:1), ' ' // achar(9)) == 0) then
+                    if (verify(st%continued_line(st%icontinuation:st%icontinuation), IDENT_CHARS) == 0 .and. &
+                            verify(head(adjustl(st%line)), IDENT_CHARS) == 0) then
+                        st%continued_line = st%continued_line(:st%icontinuation) // ' '
+                        st%icontinuation = st%icontinuation + 1
                     end if
                 end if
-                continued_line = continued_line(:icontinuation) // trim(adjustl(line))
+                st%continued_line = st%continued_line(:st%icontinuation) // trim(adjustl(st%line))
             else
-                continued_line = trim(adjustl(line))
+                st%continued_line = trim(adjustl(st%line))
             end if
-            n = len_trim(continued_line); if (n == 0) cycle
+            n = len_trim(st%continued_line); if (n == 0) cycle
 
             ! Check for line continuation with '\'
-            if (verify(continued_line(n:n), '\') == 0) then
+            if (verify(st%continued_line(n:n), '\') == 0) then
                 ! Check for line break with '\\'
                 double_bs = .false.
-                if (n >= 2) double_bs = continued_line(n - 1:n) == '\\'
+                if (n >= 2) double_bs = st%continued_line(n - 1:n) == '\\'
                 if (double_bs .and. global%line_break) then
-                    c_continue = .true.
-                    continued_line = continued_line(:len_trim(continued_line) - 2) // new_line('A')  ! Strip '\\'
-                    icontinuation = len_trim(continued_line)
+                    st%c_continue = .true.
+                    st%continued_line = st%continued_line(:len_trim(st%continued_line) - 2) // new_line('A')  ! Strip '\\'
+                    st%icontinuation = len_trim(st%continued_line)
                 else
-                    c_continue = .true.
-                    icontinuation = len_trim(continued_line) - 1
-                    continued_line = continued_line(:icontinuation)
+                    st%c_continue = .true.
+                    st%icontinuation = len_trim(st%continued_line) - 1
+                    st%continued_line = st%continued_line(:st%icontinuation)
                 end if
                 cycle
             else
-                c_continue = .false.
+                st%c_continue = .false.
 
-                tmp = process_line(continued_line, ounit, name, iline, macros, stitch)
-                if (len_trim(tmp) == 0) cycle
+                call process_current((st%continued_line), ounit, macros, st, out)
+                st%tmp = out
+                if (len_trim(st%tmp) == 0) cycle
 
-                in_comment = head(tmp) == '!'
+                st%in_comment = head(st%tmp) == '!'
 
-                if (merge(head(res) == '!', in_comment, len_trim(res) > 0)) then
-                    f_continue = tail(tmp) == '&'
+                if (merge(head(st%res) == '!', st%in_comment, len_trim(st%res) > 0)) then
+                    st%f_continue = tail(st%tmp) == '&'
                 else
-                    if (in_comment .and. f_continue) cycle
-                    f_continue = .not. in_comment .and. tail(tmp) == '&'
+                    if (st%in_comment .and. st%f_continue) cycle
+                    st%f_continue = .not. st%in_comment .and. tail(st%tmp) == '&'
                 end if
 
-                if ((.not. global%disable_continuation) .and. (f_continue .or. stitch)) then
-                    reprocess = .true.
-                    res = concat(res, tmp)
+                if ((.not. global%disable_continuation) .and. (st%f_continue .or. st%stitch)) then
+                    st%reprocess = .true.
+                    call concat_to(text, st%res, st%tmp)
+                    call move_alloc(text, st%res)
                 else
-                    if (reprocess) then
-                        if (.not. in_comment .and. head(res) == '!') then
-                            if (is_in_forloop()) then
-                                call add_to_loop(res)
+                    if (st%reprocess) then
+                        if (.not. st%in_comment .and. head(st%res) == '!') then
+                            if (is_in_forloop(st%loop)) then
+                                call add_to_loop(st%loop, st%res)
                             else
-                                write(ounit, '(A)') res
+                                write(ounit, '(A)') st%res
                             end if
-                            res = process_line(tmp, ounit, name, iline, macros, stitch)
+                            call process_current((st%tmp), ounit, macros, st, out)
                         else
-                            res = process_line(concat(res, tmp), ounit, name, iline, macros, stitch)
+                            call concat_to(text, st%res, st%tmp)
+                            call process_current(text, ounit, macros, st, out)
                         end if
-                        reprocess = .false.
+                        st%res = out
+                        st%reprocess = .false.
                     else
-                        res = trim(tmp)
+                        st%res = trim(st%tmp)
                     end if
 
-                    if (is_in_forloop()) then
-                        call add_to_loop(res)
+                    if (is_in_forloop(st%loop)) then
+                        call add_to_loop(st%loop, st%res)
                     else
                         if (global%interactive) write(*, '(/a)', advance='no') ' [out] '  ! Command line prompt
-                        write(ounit, '(A)') res
+                        write(ounit, '(A)') st%res
                     end if
-                    res = ''
+                    st%res = ''
                 end if
             end if
         end do
@@ -449,42 +454,73 @@ contains
         ! with '&', or a macro call waiting for its ')'): process and write
         ! what was collected instead of dropping it. An included file leaves
         ! them to the including file, which continues after the #include.
-        if (reprocess .and. .not. from_include) then
-            at_end_of_file = .true.
-            res = process_line(res, ounit, name, iline, macros, stitch)
-            at_end_of_file = .false.
-            if (len_trim(res) > 0) then
-                if (is_in_forloop()) then
-                    call add_to_loop(res)
+        if (st%reprocess .and. .not. from_include) then
+            st%at_end_of_file = .true.
+            call process_current((st%res), ounit, macros, st, out)
+            st%res = out
+            st%at_end_of_file = .false.
+            if (len_trim(st%res) > 0) then
+                if (is_in_forloop(st%loop)) then
+                    call add_to_loop(st%loop, st%res)
                 else
-                    write(ounit, '(A)') res
+                    write(ounit, '(A)') st%res
                 end if
             end if
-            res = ''; reprocess = .false.
+            st%res = ''; st%reprocess = .false.
         end if
-        if (in_block_comment .and. .not. from_include) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+        if (st%in_block_comment .and. .not. from_include) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Unterminated comment at end of file', &
-                    label=label_type('Missing end of comment', 1, max(len_trim(line), 1)), &
-                    source=name), &
-                    trim(line), iline))
+                    label=label_type('Missing end of comment', 1, max(len_trim(st%line), 1)), &
+                    source=st%name), &
+                    trim(st%line), st%iline, counts=st%counts)
         end if
         if (from_include) then
-            name = parent_name; iline = parent_line
+            st%name = parent_name; st%iline = parent_line
             return
         end if
-        if (cond_depth > 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+        if (st%cond%depth > 0) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Unclosed conditional block at end of file', &
-                    source=name), &
-                    trim(line), iline))
-        else if (c_continue) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+                    source=st%name), &
+                    trim(st%line), st%iline, counts=st%counts)
+        else if (st%c_continue) then
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Unexpected character', &
-                    label=label_type('Trailing new line "\"', len(trim(line)), 1), &
-                    source=name), &
-                    trim(line), iline))
+                    label=label_type('Trailing new line "\"', len(trim(st%line)), 1), &
+                    source=st%name), &
+                    trim(st%line), st%iline, counts=st%counts)
         end if
+    end subroutine
+
+    !> Process a line of the current file.
+    !!
+    !! Wrapper of @ref process_line for @ref preprocess_unit: the file name,
+    !! the line number (changed by `#line`) and the stitch flag of the run
+    !! are passed through local copies, so that they are not also reached
+    !! through `st` while the line is processed.
+    !!
+    !! @param[in]    text    Line to process
+    !! @param[in]    ounit   Output unit
+    !! @param[inout] macros  Macro table
+    !! @param[inout] st      State of the run
+    !! @param[out]   rst     Processed line
+    !!
+    !! @ingroup group_parser
+    recursive subroutine process_current(text, ounit, macros, st, rst)
+        character(*), intent(in)                :: text
+        integer, intent(in)                     :: ounit
+        type(macro), allocatable, intent(inout) :: macros(:)
+        type(run_state), intent(inout), target  :: st
+        character(:), allocatable, intent(out)  :: rst
+        !private
+        character(len(st%name)) :: filepath
+        integer :: linenum
+        logical :: stch
+
+        filepath = st%name; linenum = st%iline
+        call process_line(rst, text, ounit, filepath, linenum, macros, stch, st)
+        st%name = filepath; st%iline = linenum; st%stitch = stch
     end subroutine
 
     !> Read a whole record, whatever its length.
@@ -537,7 +573,8 @@ contains
     !! @param[in]    linenum      Current line number (for error messages)
     !! @param[inout] macros(:)    Macro table
     !! @param[out]   stch         Set to .true. if the expanded line ends with `&` (stitch next line)
-    !! @return                    Processed line (directives removed, macros expanded)
+    !! @param[inout] st           State of the run
+    !! @param[out]   rst          Processed line (directives removed, macros expanded)
     !!
     !! @see 
     !! @link fpx_macro::expand_all expand_all @endlink
@@ -545,26 +582,29 @@ contains
     !! @link fpx_include::handle_include handle_include @endlink
     !!
     !! @ingroup group_parser
-    recursive function process_line(current_line, ounit, filepath, linenum, macros, stch) result(rst)
+    recursive subroutine process_line(rst, current_line, ounit, filepath, linenum, macros, stch, st)
+        character(:), allocatable, intent(out)  :: rst
         character(*), intent(in)                :: current_line
         integer, intent(in)                     :: ounit
         character(*), intent(inout)             :: filepath
         integer, intent(inout)                  :: linenum
         type(macro), allocatable, intent(inout) :: macros(:)
         logical, intent(out)                    :: stch
-        character(:), allocatable               :: rst
+        type(run_state), intent(inout), target  :: st
         !private
         character(:), allocatable :: trimmed_line
         logical :: active
-        integer :: idx, n
+        integer :: n
         type(context) :: ctx
 
         rst = ''; stch = .false.
-        trimmed_line = trim(adjustl(strip_block_comments(trim(adjustl(current_line)), in_block_comment)))
+        call strip_block_comments(trimmed_line, trim(adjustl(current_line)), st%in_block_comment)
+        trimmed_line = trim(adjustl(trimmed_line))
         n = len(trimmed_line); if (n == 0) return
 
-        active = is_active()
+        active = is_active(st%cond)
         ctx = context(trimmed_line, linenum, filepath)
+        ctx%counts => st%counts
         if (head(trimmed_line) == '#') then
             ! Directives (#if, #ifdef, ...) see the predefined macros of this
             ! line; other lines get them from expand_all.
@@ -574,13 +614,13 @@ contains
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'for') .and. global%support_forloop .and. active) then
                 ! Loops only run in active blocks, and not at all when they are
                 ! disabled (--std): #for is then an unknown directive.
-                in_loop_directive = .true.
-                call handle_for(ctx, macros, 'for')
+                st%in_loop_directive = .true.
+                call handle_for(ctx, macros, 'for', st%loop)
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'endfor') .and. global%support_forloop .and. active) then
-                in_loop_directive = .false.
-                call handle_endfor(ctx, ounit, c_funloc(process_line), macros, 'endfor')
-                in_loop_directive = is_in_forloop()
-            else if (in_loop_directive) then
+                st%in_loop_directive = .false.
+                call handle_endfor(ctx, ounit, reprocess_line, macros, 'endfor', st)
+                st%in_loop_directive = is_in_forloop(st%loop)
+            else if (st%in_loop_directive) then
                 rst = trimmed_line
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'define') .and. active) then
                 call handle_define(ctx, macros, 'define')
@@ -591,7 +631,11 @@ contains
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'error') .and. active) then
                 call handle_error(ctx, macros, 'error')
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'include') .and. active) then
-                call handle_include(ctx, ounit, preprocess_unit, macros, 'include')
+                st%stitch = .false.
+                call handle_include(ctx, ounit, preprocess_unit, macros, 'include', st)
+                ! A macro call left open at the end of the included file
+                ! continues on the next lines of this file.
+                stch = st%stitch
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'line') .and. active) then
                 ! #line sets the number of the next line and, optionally, the
                 ! file name, for __LINE__, __FILE__ and diagnostics.
@@ -599,54 +643,75 @@ contains
                 linenum = ctx%line
                 filepath = ctx%path
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'ifdef')) then
-                call handle_ifdef(ctx, macros, 'ifdef')
+                call handle_ifdef(ctx, macros, 'ifdef', st%cond)
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'ifndef')) then
-                call handle_ifndef(ctx, macros, 'ifndef')
+                call handle_ifndef(ctx, macros, 'ifndef', st%cond)
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'elifdef')) then
-                call handle_elifdef(ctx, macros, 'elifdef')
+                call handle_elifdef(ctx, macros, 'elifdef', st%cond)
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'elifndef')) then
-                call handle_elifndef(ctx, macros, 'elifndef')
+                call handle_elifndef(ctx, macros, 'elifndef', st%cond)
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'if')) then
-                call handle_if(ctx, macros, 'if')
+                call handle_if(ctx, macros, 'if', st%cond)
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'elif')) then
-                call handle_elif(ctx, macros, 'elif')
+                call handle_elif(ctx, macros, 'elif', st%cond)
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'else')) then
-                call handle_else(ctx)
+                call handle_else(ctx, st%cond)
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'endif')) then
-                call handle_endif(ctx)
+                call handle_endif(ctx, st%cond)
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'pragma') .and. active) then
                 rst = ctx%content
             else
                 return
             end if
         else if (active) then
-            if (.not. global%expand_macros .or. is_in_forloop()) then
+            if (.not. global%expand_macros .or. is_in_forloop(st%loop)) then
                 rst = trimmed_line
             else
-                rst = adjustl(expand_all(ctx, macros, stch, global%extra_macros, global%implicit_continuation, &
+                call expand_all_to(rst, ctx, macros, stch, global%extra_macros, global%implicit_continuation, &
                         global%implicit_continuation, &
-                        final=at_end_of_file .or. global%disable_continuation))
+                        final=st%at_end_of_file .or. global%disable_continuation)
+                rst = adjustl(rst)
             end if
         end if
-    end function
+    end subroutine
+
+    !> Process a line generated by a `#for` loop.
+    !!
+    !! Same as @ref process_line, which hands it to the loop handler. A
+    !! separate procedure, because some compilers fail on a function that
+    !! passes itself as an argument.
+    !!
+    !! @ingroup group_parser
+    recursive subroutine reprocess_line(rst, current_line, ounit, filepath, linenum, macros, stch, st)
+        character(:), allocatable, intent(out)  :: rst
+        character(*), intent(in)                :: current_line
+        integer, intent(in)                     :: ounit
+        character(*), intent(inout)             :: filepath
+        integer, intent(inout)                  :: linenum
+        type(macro), allocatable, intent(inout) :: macros(:)
+        logical, intent(out)                    :: stch
+        type(run_state), intent(inout), target  :: st
+
+        call process_line(rst, current_line, ounit, filepath, linenum, macros, stch, st)
+    end subroutine
 
     !> Name of a source file as shown by `__FILE__` and in diagnostics: the
     !! path relative to the current directory when the file is below it, and
     !! the path as given otherwise (without a leading `./`).
     !!
+    !! @param[out] res     Display name
     !! @param[in] filepath Path of the file
-    !! @return             Display name
     !!
     !! @ingroup group_parser
-    function source_name(filepath) result(res)
-        character(*), intent(in)  :: filepath
-        character(:), allocatable :: res
+    subroutine source_name(res, filepath)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: filepath
         !private
-        character(:), allocatable :: dir, prefix
+        character(:), allocatable :: dir, prefix, rest
         integer :: n, i
 
-        res = strip_dot(trim(filepath))
-        dir = cwd()
+        call strip_dot(res, trim(filepath))
+        call cwd_to(dir)
         n = len(dir)
         if (n == 0 .or. len(res) <= n + 1) return
         if (verify(res(n + 1:n + 1), '/\') /= 0) return
@@ -660,20 +725,23 @@ contains
 #endif
         ! Some compilers give the name of an open file as the current
         ! directory joined to the name it was opened with ('<cwd>/./x.inc').
-        if (prefix == dir) res = strip_dot(res(n + 2:))
+        if (prefix == dir) then
+            call strip_dot(rest, res(n + 2:))
+            call move_alloc(rest, res)
+        end if
     contains
         !> The path without its leading './' segments.
-        pure function strip_dot(path) result(r)
-            character(*), intent(in)  :: path
-            character(:), allocatable :: r
+        pure subroutine strip_dot(r, path)
+            character(:), allocatable, intent(out)  :: r
+            character(*), intent(in)                :: path
 
             r = path
             do while (len(r) > 2)
                 if (r(1:2) /= './' .and. r(1:2) /= '.\') exit
                 r = r(3:)
             end do
-        end function
-    end function
+        end subroutine
+    end subroutine
 
     !> Remove the C block comments from a line.
     !!
@@ -691,13 +759,13 @@ contains
     !! @param[in]    line   Input line
     !! @param[inout] in_cmt `.true.` when the line starts inside a comment;
     !!                      on return, `.true.` if a comment is still open
-    !! @return              The line without its comments
+    !! @param[out]   res    The line without its comments
     !!
     !! @ingroup group_parser
-    function strip_block_comments(line, in_cmt) result(res)
-        character(*), intent(in)    :: line
-        logical, intent(inout)      :: in_cmt
-        character(:), allocatable   :: res
+    subroutine strip_block_comments(res, line, in_cmt)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: line
+        logical, intent(inout)                  :: in_cmt
         !private
         character(*), parameter :: COPEN = '/' // '*', CCLOSE = '*' // '/'
         integer :: i, n
@@ -747,5 +815,5 @@ contains
             i = i + 1
         end do
         res = trim(res)
-    end function
+    end subroutine
 end module

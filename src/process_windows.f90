@@ -15,6 +15,7 @@ module fpx_process_windows
     implicit none; private
 
     public :: get_process_name_windows, &
+            process_name_windows, &
             get_parent_pid_windows
 
     integer(c_int32_t), parameter :: TH32CS_SNAPPROCESS = int(z'00000002', c_int32_t)
@@ -70,9 +71,9 @@ module fpx_process_windows
 
 contains
 
-    function utf16_to_string(w) result(str)
+    subroutine utf16_to_string(str, w)
+        character(:), allocatable, intent(out) :: str
         integer(c_int16_t), intent(in) :: w(:)
-        character(:), allocatable :: str
         !private
         integer :: i, n
 
@@ -87,11 +88,11 @@ contains
         do i = 1, n
             str(i:i) = achar(int(w(i)))
         end do
-    end function
+    end subroutine
 
-    pure function strip_exe(name) result(out)
+    pure subroutine strip_exe(out, name)
+        character(:), allocatable, intent(out) :: out
         character(*), intent(in) :: name
-        character(:), allocatable :: out
 
         if (len(name) > 4) then
             if (name(len(name)-3:) == '.exe') then
@@ -101,7 +102,7 @@ contains
         end if
 
         out = name
-    end function
+    end subroutine
 
     integer(c_int32_t) function current_pid() result(pid)
         pid = GetCurrentProcessId()
@@ -141,7 +142,18 @@ contains
     function get_process_name_windows(pid) result(name)
         integer(c_int32_t), intent(in) :: pid
         character(:), allocatable :: name
+
+        call process_name_windows(name, pid)
+    end function
+
+    !> Same as @ref get_process_name_windows, with the name returned in
+    !! `name` (a deferred-length function result is not thread-safe with
+    !! gfortran, see @ref fpx_compiler::get_compiler_to).
+    subroutine process_name_windows(name, pid)
+        character(:), allocatable, intent(out) :: name
+        integer(c_int32_t), intent(in) :: pid
         !private
+        character(:), allocatable :: exe
         type(PROCESSENTRY32W), target :: pe
         integer(c_intptr_t) :: snap
         integer(c_int32_t) :: ios
@@ -157,7 +169,7 @@ contains
 
             do
                 if (pe%th32ProcessID == pid) then
-                    name = utf16_to_string(pe%szExeFile)
+                    call utf16_to_string(name, pe%szExeFile)
                     exit
                 end if
 
@@ -168,8 +180,9 @@ contains
 
         ios = CloseHandle(snap)
 
-        name = strip_exe(name)
-    end function
+        call strip_exe(exe, name)
+        name = exe
+    end subroutine
 end module
 #endif
 !! @endcond

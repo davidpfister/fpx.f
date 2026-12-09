@@ -66,6 +66,7 @@
 !! ...
 !! @endcode
 module fpx_context
+    use fpx_logging, only: diagnostic_counts
     implicit none; private
 
     !> Snapshot of a source location within the preprocessing stream. 
@@ -115,6 +116,10 @@ module fpx_context
         character(:), allocatable   :: content
         integer                     :: line
         character(:), allocatable   :: path
+        !> Diagnostic counts of the run the line belongs to (none when not
+        !! associated). A pointer, so that the counts can be updated through a
+        !! context passed with `intent(in)`.
+        type(diagnostic_counts), pointer :: counts => null()
     end type
 
 end module

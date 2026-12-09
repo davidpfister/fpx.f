@@ -11,13 +11,28 @@ module fpx_compiler
     
     implicit none; private
     
-    public :: get_compiler
+    public :: get_compiler, get_compiler_to
 
 contains
 
+    !> Name of the compiler, for `__COMPILER__`: the compiler that runs fpx
+    !! when `is_standalone` (`FC`, or the calling compiler), otherwise the
+    !! compiler that built fpx.
     function get_compiler(is_standalone) result(res)
         logical, intent(in) :: is_standalone
         character(:), allocatable :: res
+
+        call get_compiler_to(res, is_standalone)
+    end function
+
+    !> Same as @ref get_compiler, with the name returned in `res`.
+    !!
+    !! The library calls this form: gfortran keeps the length of a
+    !! deferred-length function result in a static variable of the caller,
+    !! which threads running at the same time would share (GCC PR 113797).
+    subroutine get_compiler_to(res, is_standalone)
+        character(:), allocatable, intent(out) :: res
+        logical, intent(in) :: is_standalone
         !private
         integer :: ios, l
         
@@ -25,7 +40,7 @@ contains
             call get_environment_variable('FC', length=l, status = ios, trim_name = .true.)
             select case (ios)
             case(1)
-                res = get_caller_name()
+                call caller_name_to(res)
             case(2)
                 res = ''
             case default
@@ -34,15 +49,15 @@ contains
                 if (ios /= 0) res = ''
             end select
         else
-            res = get_compilerinfo()
+            call compilerinfo_to(res)
         end if
-    end function
+    end subroutine
     
     !> Detects current compiler and prints name, vendor, and version
     !! @ingroup group_steps_compiler
     !! @b Remarks
-    function get_compilerinfo() result(res)
-        character(:), allocatable :: res
+    subroutine compilerinfo_to(res)
+        character(:), allocatable, intent(out) :: res
         !private
         integer :: os
         character(:), allocatable :: version
@@ -83,33 +98,34 @@ contains
         else if (index(version, 'lfortran') > 0) then
             res = 'lfortran'
         end if
-    end function
+        if (.not. allocated(res)) res = ''
+    end subroutine
     
     !> Name of the parent process when it is a known Fortran compiler (fpx
     !! run by the compiler as its preprocessor), otherwise an empty string.
     !!
     !! Only the direct parent is inspected: the process API returns the parent
     !! of the current process, so there is no walk up the process tree.
-    function get_caller_name() result(res)
+    subroutine caller_name_to(res)
 #ifdef _WIN32
-        use fpx_process_windows, only: get_parent_pid_windows, get_process_name_windows
+        use fpx_process_windows, only: get_parent_pid_windows, process_name_windows
 #else
-        use fpx_process_posix, only: get_parent_pid_posix, get_process_name_posix
+        use fpx_process_posix, only: get_parent_pid_posix, process_name_posix
 #endif
-        character(:), allocatable :: res
+        character(:), allocatable, intent(out) :: res
         !private
         integer :: pid
 
         res = ''
 #ifdef _WIN32
         pid = get_parent_pid_windows()
-        if (pid > 1) res = get_process_name_windows(pid)
+        if (pid > 1) call process_name_windows(res, pid)
 #else
         pid = get_parent_pid_posix()
-        if (pid > 1) res = get_process_name_posix(pid)
+        if (pid > 1) call process_name_posix(res, pid)
 #endif
         if (.not. is_compiler(res)) res = ''
-    end function
+    end subroutine
 
     !> Return a normalized executable name.
     !!
@@ -125,9 +141,9 @@ contains
     !!
     !! @return Canonical executable name.
     !! @ingroup group_process
-    function normalized_name(name) result(res)
+    subroutine normalized_name_to(res, name)
+        character(:), allocatable, intent(out)  :: res
         character(:), allocatable, intent(in)   :: name
-        character(:), allocatable :: res
         !private 
         integer :: pos
         
@@ -143,7 +159,7 @@ contains
             res = name
         end if
         res = lowercase(res)
-    end function
+    end subroutine
 
 
     !> Determine whether the executable is a known Fortran compiler.
@@ -158,7 +174,7 @@ contains
         !private
         character(:), allocatable       :: exe
 
-        exe = normalized_name(name)
+        call normalized_name_to(exe, name)
 
         select case (exe)
         case ('gfortran',      &
