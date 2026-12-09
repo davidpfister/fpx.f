@@ -60,4 +60,7 @@ In brief,
 * Smaller PRs are better than large PRs, and will lead to a shorter review and
   merge cycle
 * Add tests for your feature or bug fix to be sure that it stays functional and useful
+* Run the tests with runtime checks before opening the PR, as described in
+  [Run the tests](README.md#run-the-tests) (it also covers a Git Bash issue with gfortran on Windows);
+  the CI runs them the same way on Linux, macOS and Windows
 * Be open to constructive criticism and requests for improving your code.

@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a branch cancels the run still going for the previous one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / ${{ matrix.compiler }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The tests run with runtime checks (bounds and the like): out-of-bounds
+          # accesses do not always crash without them.
+          - { os: ubuntu-latest,  compiler: gcc,   version: 14,     flags: '-ffree-line-length-none -g -fcheck=all -fbacktrace' }
+          - { os: macos-latest,   compiler: gcc,   version: 14,     flags: '-ffree-line-length-none -g -fcheck=all -fbacktrace' }
+          - { os: windows-latest, compiler: gcc,   version: 14,     flags: '-ffree-line-length-none -g -fcheck=all -fbacktrace' }
+          - { os: ubuntu-latest,  compiler: intel, version: 2024.2, flags: '-g -check bounds -traceback' }
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Sets FC and CC. A C compiler is needed because fpm also compiles the
+      # C files under tests/ (inputs of the C preprocessor tests).
+      - uses: fortran-lang/setup-fortran@v1
+        with:
+          compiler: ${{ matrix.compiler }}
+          version: ${{ matrix.version }}
+
+      # fpm >= 0.13 is required for the platform feature of fpm.toml
+      - uses: fortran-lang/setup-fpm@v7
+        with:
+          fpm-version: latest
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The [profiles] table of fpm.toml replaces fpm's default flags, so the
+      # debugging and checking flags are given here.
+      - name: Test
+        run: >
+          fpm test
+          --compiler "$FC" --c-compiler "$CC"
+          --flag '${{ matrix.flags }}'

@@ -404,3 +404,7 @@ tests/**/*.out
 tests/**/*.txt
 tests/cli/main.out.exe
 test_object_type.mod
+
+# Generated: the documentation site (built by .github/workflows/docs.yml) and the CLI test output
+docs/
+tests/cli/test.out.f90

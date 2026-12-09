@@ -6,78 +6,87 @@ TESTPROGRAM(test_cli)
         use fpx_string, only: starts_with
 
         character(256), allocatable :: lines(:)
-        character(:), allocatable :: fpx
+        character(:), allocatable :: fpx, fc, compilecmd
         integer :: exitstat, cmdstat, i, iline
         logical :: exists
+#ifdef _WIN32
+        character(*), parameter :: exe      = '.exe'
+        character(*), parameter :: devnull  = ' > nul 2>&1'
+#else
+        character(*), parameter :: exe      = ''
+        character(*), parameter :: devnull  = ' > /dev/null 2>&1'
+#endif
 #ifdef _FPM
 #ifdef _WIN32
-        character(*), parameter :: fpmcmd   = 'fpm run --runner > tests\output.txt'
         character(*), parameter :: fpxcmd   = ' tests\cli\test.f90 tests\cli\test.out.f90 -Itests\cli\include'
+        character(*), parameter :: srcpath  = 'tests\cli\test.out.f90'
         character(*), parameter :: exepath  = 'tests\cli\test.out.exe'
-        character(*), parameter :: gfortcmd = 'gfortran -o '//exepath//' tests\cli\test.out.f90'
-        character(*), parameter :: execmd   =  exepath//' > nul 2>& 1'
-        character(*), parameter :: outpath  = 'tests\output.txt'
         character(*), parameter :: defcmd   = ' tests\cli\defines.F90 tests\cli\defines.out -DFOO=7 -D BAR -U_WIN32 -I tests\cli\include'
         character(*), parameter :: defout   = 'tests\cli\defines.out'
 #else
-        character(*), parameter :: fpmcmd   = 'fpm run --runner > tests/output.txt'
         character(*), parameter :: fpxcmd   = ' tests/cli/test.f90 tests/cli/test.out.f90 -Itests/cli/include'
+        character(*), parameter :: srcpath  = 'tests/cli/test.out.f90'
         character(*), parameter :: exepath  = 'tests/cli/test.out.exe'
-        character(*), parameter :: gfortcmd = 'gfortran -o '//exepath//' tests/cli/test.out.f90'
-        character(*), parameter :: execmd   =  exepath//' > /dev/null 2>& 1'
-        character(*), parameter :: outpath  = 'tests/output.txt'
         character(*), parameter :: defcmd   = ' tests/cli/defines.F90 tests/cli/defines.out -DFOO=7 -D BAR -U_WIN32 -I tests/cli/include'
         character(*), parameter :: defout   = 'tests/cli/defines.out'
 #endif
 #else
-        character(*), parameter :: fpmcmd   = 'fpm run --runner > output.txt 2>&1'
-        character(*), parameter :: fpxcmd   = ' cli\test.f90 cli\test.out.f90 -Icli\include'
-        character(*), parameter :: exepath  = 'cli\test.out.exe'
-        character(*), parameter :: gfortcmd = 'gfortran -o '//exepath//' cli\test.out.f90'
-        character(*), parameter :: execmd   =  exepath//' > nul 2>&1'
         character(*), parameter :: outpath  = 'output.txt'
+        character(*), parameter :: fpxcmd   = ' cli\test.f90 cli\test.out.f90 -Icli\include'
+        character(*), parameter :: srcpath  = 'cli\test.out.f90'
+        character(*), parameter :: exepath  = 'cli\test.out.exe'
         character(*), parameter :: defcmd   = ' cli\defines.F90 cli\defines.out -DFOO=7 -D BAR -U_WIN32 -I cli\include'
         character(*), parameter :: defout   = 'cli\defines.out'
 #endif
-#ifndef _FPM
+
+        ! The output of fpx is compiled with the compiler that built this test.
+        fc = fortran_compiler()
+#ifdef _FPM
+        ! fpm builds the app next to the tests: <build>/test/test_cli and
+        ! <build>/app/fpx, so the fpx under test has the same compiler and
+        ! flags as this test.
+        block
+            character(4096) :: arg0
+            call get_command_argument(0, arg0)
+            fpx = join(join(dirpath(dirpath(trim(arg0))), 'app'), 'fpx' // exe)
+        end block
+#else
         call chdir('..')
-#endif
-        call execute_command_line(fpmcmd)
+        call execute_command_line('fpm run --runner --compiler ' // fc // ' > ' // outpath // ' 2>&1')
         call getlines(outpath, lines, keepall = .false., delete = .true.)
+        iline = 0
         do i = 1, size(lines)
             if (starts_with(lines(i), 'build')) then
                 iline = i
                 exit
             end if
         end do
-#ifdef _FPM
-        fpx = trim(lines(iline))
-#else
-        fpx = join('..', trim(lines(iline)))
+        fpx = 'fpx' // exe
+        if (iline > 0) fpx = join('..', trim(lines(iline)))
 #endif
-#ifdef _FPM
-        call execute_command_line(trim(lines(iline))//fpxcmd, exitstat = exitstat, cmdstat = cmdstat)
-#else
-        call execute_command_line(join('..', trim(lines(iline))//fpxcmd), exitstat = exitstat, cmdstat = cmdstat)
-#endif
+        inquire(file=fpx, exist=exists)
+        EXPECT_TRUE(exists)
+
+        call execute_command_line(fpx//fpxcmd, exitstat = exitstat, cmdstat = cmdstat)
         EXPECT_EQ(exitstat, 0)
         EXPECT_EQ(cmdstat, 0)
-        call execute_command_line(gfortcmd, exitstat = exitstat, cmdstat = cmdstat)
+        compilecmd = fc // ' -o ' // exepath // ' ' // srcpath
+        call execute_command_line(compilecmd // devnull, exitstat = exitstat, cmdstat = cmdstat)
         EXPECT_EQ(exitstat, 0)
         EXPECT_EQ(cmdstat, 0)
-        call execute_command_line(execmd, exitstat = exitstat, cmdstat = cmdstat)
+        call execute_command_line(exepath // devnull, exitstat = exitstat, cmdstat = cmdstat)
         EXPECT_EQ(exitstat, 0)
         EXPECT_EQ(cmdstat, 0)
 
-        open(unit = 1234, iostat=exitstat, file=exepath,status='old')
-        if(exitstat == 0) close(1234, status='delete')
+        ! Remove what the compilation left behind (the module of test.out.f90
+        ! and, with some compilers, the object file go to the current directory).
+        call remove_file(exepath)
+        call remove_file('test_object_type.mod')
+        call remove_file('test.out.obj')
+        call remove_file('test.out.o')
 
         ! B05: -D, -U and -I, with attached and separate values
-#ifdef _FPM
-        call execute_command_line(trim(lines(iline))//defcmd, exitstat = exitstat, cmdstat = cmdstat)
-#else
-        call execute_command_line(join('..', trim(lines(iline))//defcmd), exitstat = exitstat, cmdstat = cmdstat)
-#endif
+        call execute_command_line(fpx//defcmd, exitstat = exitstat, cmdstat = cmdstat)
         EXPECT_EQ(exitstat, 0)
         EXPECT_EQ(cmdstat, 0)
         call getlines(defout, lines, keepall = .false., delete = .true.)
@@ -90,7 +99,7 @@ TESTPROGRAM(test_cli)
         end if
 
         ! B43: an unknown option is an error and no file is processed
-        call execute_command_line(fpx//' --no-such-option'//defcmd, exitstat = exitstat, cmdstat = cmdstat)
+        call execute_command_line(fpx//' --no-such-option'//defcmd//devnull, exitstat = exitstat, cmdstat = cmdstat)
         EXPECT_EQ(exitstat, 1)
         EXPECT_EQ(cmdstat, 0)
         inquire(file=defout, exist=exists)
@@ -103,4 +112,5 @@ TESTPROGRAM(test_cli)
         call getlines(defout, lines, keepall = .false., delete = .true.)
         EXPECT_EQ(size(lines), 4)
     END_TEST
+
 END_TESTPROGRAM

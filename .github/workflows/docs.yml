@@ -1,0 +1,67 @@
+name: Docs
+
+# Builds the documentation with Doxygen and publishes it on GitHub Pages.
+# The generated site is not committed: in the repository settings, Pages must use
+# "GitHub Actions" as its source (Settings > Pages > Build and deployment).
+# Pull requests only build the site, to catch errors before they reach master.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer push does not cancel a deployment in progress.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The version the site is styled for (config/header.html, layout.xml); the
+  # Doxygen of the Ubuntu packages is much older.
+  DOXYGEN_VERSION: 1.18.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Doxygen
+        run: |
+          tag="Release_${DOXYGEN_VERSION//./_}"
+          curl -fsSL "https://github.com/doxygen/doxygen/releases/download/${tag}/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/doxygen-${DOXYGEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      # Doxyfile.in writes the site to ../docs
+      - name: Build
+        working-directory: .dox
+        run: |
+          doxygen --version
+          doxygen Doxyfile.in
+
+      - name: Post-process
+        shell: pwsh
+        run: ./tools/Fix-Doxygen.ps1 -Path ./docs
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

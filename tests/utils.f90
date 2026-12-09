@@ -6,7 +6,9 @@ module  test_utils
     public :: getfiles,     &
             readruns,     &
             readline,     &
-            getlines
+            getlines,     &
+            fortran_compiler, &
+            remove_file
 
 contains
 
@@ -133,4 +135,43 @@ contains
         line = trim(line)
     end subroutine
 
+    !> Command of the Fortran compiler that built this program: the FC
+    !! environment variable when it names the same compiler (it may carry a
+    !! version suffix, as gfortran-14), otherwise the usual command name.
+    function fortran_compiler() result(res)
+        use, intrinsic :: iso_fortran_env, only: compiler_version
+        character(:), allocatable :: res
+        !private
+        character(:), allocatable :: version
+        character(1024) :: env
+        integer :: n, stat
+
+        version = compiler_version()
+        if (index(version, 'GCC') > 0) then
+            res = 'gfortran'
+        else if (index(version, 'Intel') > 0) then
+            res = merge('ifort', 'ifx  ', index(version, 'Classic') > 0)
+            res = trim(res)
+        else if (index(version, 'flang') > 0 .or. index(version, 'Flang') > 0) then
+            res = 'flang'
+        else if (index(version, 'nvfortran') > 0 .or. index(version, 'NVIDIA') > 0) then
+            res = 'nvfortran'
+        else
+            res = 'gfortran'
+        end if
+        call get_environment_variable('FC', env, length=n, status=stat)
+        if (stat == 0 .and. n > 0) then
+            if (index(env(:n), res) > 0) res = env(:n)
+        end if
+    end function
+
+    !> Delete a file if it exists.
+    subroutine remove_file(path)
+        character(*), intent(in) :: path
+        !private
+        integer :: u, ios
+
+        open(newunit=u, file=path, status='old', iostat=ios)
+        if (ios == 0) close(u, status='delete')
+    end subroutine
 end module

@@ -62,14 +62,14 @@ To build that library you need
 
 - a Fortran 2008 compliant compiler, or better, a Fortran 2018 compliant compiler (Intel Fortran and gfortran compilers are known to work well for _fpx.f_).
 
-The following compilers are tested on the default branch of _fpx.f_:
+The following compilers are tested on the default branch of _fpx.f_ by the [CI workflow](.github/workflows/ci.yml):
 
 <center>
 
 | Name |	Version	| Platform	| Architecture |
 |:--:|:--:|:--:|:--:|
-| GCC Fortran (MinGW) | 14 | Windows 10 | x86_64 |
-| Intel oneAPI classic	| 2021.5	| Windows 10 |	x86_64 |
+| GCC Fortran | 14 | Ubuntu, macOS, Windows (MinGW) | x86_64, arm64 (macOS) |
+| Intel oneAPI ifx | 2024.2 | Ubuntu | x86_64 |
 
 </center>
 
@@ -119,6 +119,19 @@ platform.windows.preprocess.cpp.macros = ["_WIN32"]
 [profiles]
 default = ["platform"]
 ```
+
+#### Run the tests
+
+```bash
+   fpm test --flag "-g -fcheck=all -fbacktrace"
+```
+The `[profiles]` table of the manifest replaces the default flags of _fpm_, so the debugging and checking flags are given on the command line, as the CI does. Runtime checks catch out-of-bounds accesses that do not always crash without them. With Intel Fortran, use `--compiler ifx --flag "-g -check bounds -traceback"` (`/check:bounds /traceback` on Windows).
+
+On Windows, from Git Bash, gfortran from MSYS2 may stop with an internal compiler error on every module: Git for Windows puts its own `ucrt64` DLLs first on the `PATH`, and the compiler loads them instead of those of MSYS2. Put the MSYS2 binaries first before running _fpm_:
+```bash
+   export PATH="/c/msys64/mingw64/bin:$PATH"
+```
+PowerShell and the Windows command prompt are not affected.
 
 #### Build with Visual Studio 2019
 
