@@ -53,6 +53,7 @@
 !! | `defined`    |  4    | Special keyword `defined` (treated specially)|
 !!
 module fpx_token
+    use, intrinsic :: iso_fortran_env, only: int64
     use fpx_constants, only: MAX_TOKENS
     use fpx_string
     use fpx_logging
@@ -115,7 +116,7 @@ module fpx_token
     !!
     !! @param[in]  str      String to convert
     !! @param[out] success  Optional flag indicating successful conversion
-    !! @return Converted integer value
+    !! @return Converted 64-bit integer value
     !!
     !! @code{.f90}strtol(character(*) str, integer base, (optional) logical success)@endcode
     !!
@@ -124,12 +125,12 @@ module fpx_token
     !! @param[in]    str      String to convert
     !! @param[inout] base     0 = auto-detect, otherwise forces given base
     !! @param[out]   success  Optional flag indicating successful conversion
-    !! @return Converted integer value
+    !! @return Converted 64-bit integer value
     !!
     !! <h2 class="groupheader"> Examples </h2>
     !! The following demonstrate a call to the `strtol` interface.
     !! @code{.f90}
-    !!  integer :: i
+    !!  integer(int64) :: i
     !!  logical :: success
     !!
     !!  i = strtol('    123', 0, success = res)
@@ -262,11 +263,11 @@ contains
                 end if
                 in_word = .false.
             else if (is_typeless(temp(i:), pos)) then
-                pos = i + pos
+                pos = i + pos - 1  ! first character after the constant
                 tokens(ntokens)%value = trim(adjustl(temp(i:pos - 1)))
                 tokens(ntokens)%type = number
                 tokens(ntokens)%start = i
-                i = pos
+                i = suffix_end(temp(:len_expr), pos)
                 in_word = .false.
             else if (is_digit(temp(i:i))) then
                 pos = i
@@ -276,7 +277,7 @@ contains
                 tokens(ntokens)%value = trim(adjustl(temp(i:pos - 1)))
                 tokens(ntokens)%type = number
                 tokens(ntokens)%start = i
-                i = pos
+                i = suffix_end(temp(:len_expr), pos)
                 in_word = .false.
             else
                 ! An identifier is [A-Za-z_][A-Za-z0-9_]*. The achar(1) marker
@@ -327,6 +328,32 @@ contains
         character(*), intent(in) :: ch
 
         res = verify(ch, '0123456789') == 0
+    end function
+
+    !> Skip the C integer suffix (`u`, `l`, `ul`, `ll`, `ull`, in any case
+    !! and order) that may follow an integer constant.
+    !!
+    !! The suffix does not change the value: the expression is always
+    !! evaluated with 64-bit signed integers. Letters that do not form a
+    !! suffix (as in `1x`) are left in place, to be reported by the parser.
+    !!
+    !! @param[in] str Expression
+    !! @param[in] pos Position of the first character after the digits
+    !! @return        Position of the first character after the suffix
+    !!
+    !! @ingroup group_token
+    pure integer function suffix_end(str, pos) result(res)
+        character(*), intent(in) :: str
+        integer, intent(in)      :: pos
+
+        res = pos
+        do while (res <= len(str))
+            if (verify(str(res:res), 'uUlL') /= 0) exit
+            res = res + 1
+        end do
+        if (res > pos .and. res <= len(str)) then
+            if (is_ident_char(str(res:res))) res = pos
+        end if
     end function
 
     !> Tests whether `str` starts with the `defined` operator as a whole word
@@ -382,6 +409,7 @@ contains
         integer, intent(out)        :: pos
         !private
         integer :: i, base, n
+        integer(int64) :: val
 
         pos = 0; base = 0; n = len(str)
         do i = 1, n
@@ -390,12 +418,13 @@ contains
                 exit
             end if
         end do
-        if (pos > 0) i = strtol(str(:pos - 1), base, success=res)
+        res = .false.
+        if (pos > 0) val = strtol(str(:pos - 1), base, success=res)
         if (base == 10) res = .false.
     end function
 
     !> Implementation of strtol function
-    integer function strtol_default(str, success) result(val)
+    integer(int64) function strtol_default(str, success) result(val)
         character(*), intent(in)        :: str
         logical, intent(out), optional  :: success
         !private
@@ -406,7 +435,7 @@ contains
     end function
 
     !> Implementation of strtol function with a base argument.
-    integer function strtol_with_base(str, base, success) result(val)
+    integer(int64) function strtol_with_base(str, base, success) result(val)
         character(*), intent(in)        :: str
         integer, intent(inout)          :: base
         logical, intent(out), optional  :: success
@@ -479,7 +508,7 @@ contains
                 exit
             end if
 
-            ! Check for potential overflow (approximate for 32-bit integer)
+            ! Check for overflow of the 64-bit result
             if (val > (huge(val) - digit) / base) then
                 is_valid = .false.
                 exit

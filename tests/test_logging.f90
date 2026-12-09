@@ -292,6 +292,86 @@ TESTPROGRAM(test_logging)
         EXPECT_TRUE(index(msg, '--> padded.F90:3:1-2') > 0)
     END_TEST
 
+    ! Regression test for B36, B37, B39 and B41
+    TEST('test_review_priority')
+        use fpx_logging
+        use fpx_macro
+        use fpx_graph
+        use fpx_operators, only: evaluate_expression
+        use fpx_parser, only: preprocess
+
+        type(macro), allocatable :: macros(:)
+        type(digraph) :: graph
+        character(:), allocatable :: long
+        character(8000) :: buf
+        logical :: overflow
+        integer :: u, ios, k, v
+
+        ! B36: insert keeps every element and puts the new one in place
+        allocate(macros(0))
+        call add(macros, 'a', '1'); call add(macros, 'b', '2'); call add(macros, 'c', '3')
+        call insert(macros, 2, macro('x', '9'))
+        EXPECT_EQ(size(macros), 4)
+        if (size(macros) == 4) then
+            EXPECT_STREQ(macros(1)%chars // macros(2)%chars // macros(3)%chars // macros(4)%chars, 'axbc')
+        end if
+        ! inserting a defined name replaces it where it is
+        call insert(macros, 1, macro('b', '5'))
+        EXPECT_EQ(size(macros), 4)
+        if (size(macros) == 4) then
+            EXPECT_STREQ(macros(3)%chars, 'b')
+            EXPECT_STREQ(macros(3)%value, '5')
+        end if
+
+        ! B37: the same edge added many times is stored once
+        graph = digraph(2)
+        do k = 1, 10
+            call graph%add_edge(1, 2, overflow)
+            EXPECT_TRUE(.not. overflow)
+        end do
+        EXPECT_TRUE(.not. graph%is_circular(1))
+        call graph%add_edge(2, 1)
+        EXPECT_TRUE(graph%is_circular(1))
+
+        ! B39: 64-bit arithmetic, clamped when returned as a default integer
+        call clear(macros)
+        EXPECT_TRUE(evaluate_expression('2147483647 + 1 > 0', macros))
+        EXPECT_TRUE(evaluate_expression('4294967296 * 4', macros, v))
+        EXPECT_EQ(v, huge(v))
+        EXPECT_TRUE(evaluate_expression('1L + 2u', macros, v))
+        EXPECT_EQ(v, 3)
+
+        ! B39: a line longer than 4096 characters is kept whole
+        long = "s = '" // repeat('x', 5000) // "'"
+        open(newunit=u, file='review_priority.F90', status='replace', action='write')
+        write(u, '(A)') long
+        close(u)
+        call preprocess('review_priority.F90', 'review_priority.out')
+        open(newunit=u, file='review_priority.out', status='old', action='read')
+        read(u, '(A)', iostat=ios) buf
+        close(u, status='delete')
+        EXPECT_EQ(len_trim(buf), len(long))
+
+        ! B41: a comment after the name is ignored, other text is warned about
+        open(newunit=u, file='review_priority.F90', status='replace', action='write')
+        write(u, '(A)') '#ifdef X ! comment'
+        write(u, '(A)') '#endif'
+        write(u, '(A)') '#undef X // comment'
+        close(u)
+        call preprocess('review_priority.F90', 'review_priority.out')
+        EXPECT_EQ(warning_count, 0)
+        open(newunit=u, file='review_priority.F90', status='replace', action='write')
+        write(u, '(A)') '#ifdef X Y'
+        write(u, '(A)') '#endif'
+        close(u)
+        call preprocess('review_priority.F90', 'review_priority.out')
+        EXPECT_EQ(warning_count, 1)
+        open(newunit=u, file='review_priority.out', status='old')
+        close(u, status='delete')
+        open(newunit=u, file='review_priority.F90', status='old')
+        close(u, status='delete')
+    END_TEST
+
     TEST('test_logging')
         use fpx_logging
 

@@ -160,10 +160,11 @@ contains
     !! @param[inout] this        Graph instance.
     !! @param[in]    source      Source vertex (1-based).
     !! @param[in]    destination Destination vertex (1-based).
-    !! @param[out]   overflow    Optional flag indicating whether the
-    !!                           insertion position was already occupied.
+    !! @param[out]   overflow    Optional flag, `.true.` if the edge could
+    !!                           not be stored because the row is full.
     !!
-    !! @note Duplicate edges are not explicitly filtered.
+    !! @note An edge that is already in the graph is not added again, so a
+    !! row never holds more than `vertices` edges.
     !!
     !! @ingroup group_graph
     subroutine graph_add_edge(this, source, destination, overflow)
@@ -172,16 +173,23 @@ contains
         integer, intent(in)             :: destination
         logical, intent(out), optional  :: overflow
 
+        if (present(overflow)) overflow = .false.
         if (source < 1 .or. source > this%vertices .or. &
                 destination < 1 .or. destination > this%vertices) then
             return  ! Skip invalid edges
         end if
 
+        ! A macro called several times by the same macro adds the same edge
+        ! each time: keeping one copy bounds the row by the number of vertices.
+        associate(n => this%list_sizes(source))
+            if (any(this%adjacency_list(source, :n) == destination)) return
+            if (n >= this%vertices) then
+                if (present(overflow)) overflow = .true.
+                return
+            end if
+        end associate
         this%list_sizes(source) = this%list_sizes(source) + 1
-        if (this%list_sizes(source) <= this%vertices) then
-            if (present(overflow)) overflow = this%adjacency_list(source, this%list_sizes(source)) /= 0
-            this%adjacency_list(source, this%list_sizes(source)) = destination
-        end if
+        this%adjacency_list(source, this%list_sizes(source)) = destination
     end subroutine
 
     !> Determine whether a cycle is reachable from a vertex.

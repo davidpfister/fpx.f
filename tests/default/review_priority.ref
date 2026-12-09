@@ -1,0 +1,10 @@
+! Regression test for B37, B39 and B41
+b37 = 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1
+b39_64bit = 1
+b39_big = 1
+b39_suffix = 1
+b39_hex_paren = 1
+b39_args = 12 11 1
+b41_ifdef = 1
+b41_ifndef = 1
+b41_undef = 1

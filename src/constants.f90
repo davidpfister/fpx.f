@@ -55,13 +55,10 @@
 module fpx_constants
     implicit none; private
 
-    !> Maximum permitted length of an input or generated line. 
-    !! 
-    !! This limit applies to raw source lines, continued lines, 
-    !! and intermediate results produced during macro expansion. 
-    !! 
-    !! The value should be sufficiently large for practically all 
-    !! modern Fortran source files while preventing unbounded memory use. 
+    !> Typical length of a source line.
+    !!
+    !! It is not a limit: input lines are read whole, whatever their
+    !! length, and macro expansion grows its buffers as needed.
     !! 
     !! @ingroup group_constants
     integer, parameter, public :: MAX_LINE_LEN = 4096
@@ -117,8 +114,10 @@ module fpx_constants
     !! ...
     !! @endcode 
     !! 
-    !! Variadic arguments count toward this limit. 
-    !! 
+    !! It is the initial capacity of the argument list of a macro call,
+    !! not a limit: the list grows as needed. Variadic arguments count
+    !! as arguments.
+    !!
     !! @ingroup group_constants
     integer, parameter, public :: MAX_PARAMS = 10
 

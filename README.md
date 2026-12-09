@@ -45,7 +45,7 @@ This project aims at providing a *simple*, *embeddable*, *open-source* preproces
 `fpx` supports: 
 - conditional compilation with `#if`, `#ifdef`, `#ifndef`, `#elif`, `#elifdef`, `#elifndef`, `#else`,`#endif`
 - simple macros and function like macros with `#define`, `#undef`, `defined` and `!defined`
-- simple arithmetic and bitwise operations with `+`, `-`, `*`, `**`, `/`, `>`, `<`, `>=`, `=<`, `||`, `&&`, `|`, `^`, `&`, `!`, `?:` and `~`.
+- simple arithmetic and bitwise operations with `+`, `-`, `*`, `**`, `/`, `>`, `<`, `>=`, `<=`, `||`, `&&`, `|`, `^`, `&`, `!`, `?:` and `~`.
 - include files with `#include`
 - diagnostic messages with `#warning` and `#error`
 - For loop `#for`, `#endfor`
@@ -146,14 +146,16 @@ The following options are available:
 |`-q`, `--quiet`|Do not print error and warning messages.|
 |`--no-color`|Disable ANSI coloring.|
 |`--implicit-conti`|Activate implicit continuation line in macro expansion.|
-|`--no-exlicit-conti`|Deactivate explicit continuation line in macro expansion using &amp; symbol|
+|`--no-explicit-conti`|Deactivate explicit continuation line in macro expansion using &amp; symbol|
 |`--exclude-comments`|Exclude comments from macro expansion.|
-|`--extra-macros`|Support extra macros (`__FILENAME__`, `__TIMESTAMP__`, and `__FUNC__`).|
+|`--extra-macros`|Support extra macros (`__FILENAME__`, `__TIMESTAMP__`, and `__FUNC__`). On by default; turned off by `--std`, and back on by a later `--extra-macros`.|
 |`--no-macros`|Deactivate macros expansion.|
 |`--no-$`|Deactivate ${} substitution in macro expansion.|
 |`--std`|Enforce [standard](https://davidpfister.github.io/fpx.f/j3.html) compliance.|
 
 </center>
+
+An unknown option is an error: `fpx` stops with status 1 without processing any file.
 
 Errors and warnings are written to the standard error stream, so they never mix with preprocessed output written to the standard output. When any error is reported, `fpx` exits with status 1, even if the output file was written.
 

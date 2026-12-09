@@ -127,7 +127,7 @@ module fpx_conditional
     use fpx_constants
     use fpx_logging
     use fpx_string
-    use fpx_macro, only: macro, is_defined
+    use fpx_macro, only: macro, is_defined, directive_name
     use fpx_operators, only: evaluate_expression
     use fpx_context
 
@@ -257,12 +257,10 @@ contains
         !private
         character(:), allocatable :: name
         logical :: defined, parent_active
-        integer :: pos
 
         if (too_deep(ctx)) return
 
-        pos = index(lowercase(ctx%content), token) + len(token)
-        name = trim(adjustl(ctx%content(pos:)))
+        name = directive_name(ctx, token)
         defined = is_defined(name, macros)
         parent_active = is_active()
         cond_depth = cond_depth + 1
@@ -283,12 +281,10 @@ contains
         !private
         character(:), allocatable :: name
         logical :: defined, parent_active
-        integer :: pos
 
         if (too_deep(ctx)) return
 
-        pos = index(lowercase(ctx%content), token) + len(token)
-        name = trim(adjustl(ctx%content(pos:)))
+        name = directive_name(ctx, token)
         defined = is_defined(name, macros)
         parent_active = is_active()
         cond_depth = cond_depth + 1
@@ -352,7 +348,6 @@ contains
         !private
         character(:), allocatable :: name
         logical :: defined, parent_active
-        integer :: pos
 
         if (cond_overflow > 0) return
         if (cond_depth == 0) then
@@ -364,8 +359,7 @@ contains
             return
         end if
 
-        pos = index(lowercase(ctx%content), token) + len(token)
-        name = trim(adjustl(ctx%content(pos:)))
+        name = directive_name(ctx, token)
         defined = is_defined(name, macros)
         parent_active = cond_depth == 0 .or. cond_stack(cond_depth)%active
         if (.not. cond_stack(cond_depth + 1)%has_met) then
@@ -389,7 +383,6 @@ contains
         !private
         character(:), allocatable :: name
         logical :: defined, parent_active
-        integer :: pos
 
         if (cond_overflow > 0) return
         if (cond_depth == 0) then
@@ -401,8 +394,7 @@ contains
             return
         end if
 
-        pos = index(lowercase(ctx%content), token) + len(token)
-        name = trim(adjustl(ctx%content(pos:)))
+        name = directive_name(ctx, token)
         defined = is_defined(name, macros)
         parent_active = cond_depth == 0 .or. cond_stack(cond_depth)%active
         if (.not. cond_stack(cond_depth + 1)%has_met) then

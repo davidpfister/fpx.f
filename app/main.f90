@@ -159,8 +159,10 @@ console(main)
                                          '-q, --quiet           Do not print error and warning messages.', &
                                          '--no-color            Disable ANSI coloring.', &
                                          '--implicit-conti      Activate implicit continuation line in macro expansion.', &
-                                         '--no-exlicit-conti    Deactivate explicit continuation line in macro expansion using & symbol.', &
+                                         '--no-explicit-conti   Deactivate explicit continuation line in macro expansion using & symbol.', &
                                          '--exclude-comments    Exclude comments from macro expansion.', &
+                                         '--extra-macros        Support extra macros (__FILENAME__, __TIMESTAMP__ and __FUNC__);', &
+                                         '                      on by default, turned off by --std.', &
                                          '--no-macros           Deactivate macros expansion.', &
                                          '--no-$                Deactivate ${} substitution in macro expansion.', &
                                          '--std                 Enforce standard compliance.'
@@ -188,14 +190,19 @@ console(main)
                     global%expand_macros = .false.
                 case ('-no-$')
                     global%support_dollar_insert = .false.
-                case ('-no-exlicit-conti')
+                case ('-no-explicit-conti', '-no-exlicit-conti')  ! the misspelling of earlier versions is kept
                     global%disable_continuation = .true.
+                case ('-extra-macros')
+                    global%extra_macros = .true.
                 case ('-std')
                     global%support_forloop = .false.
                     global%extra_macros = .false.
                     global%support_dollar_insert = .false.
                     global%implicit_continuation = .false.
                     global%disable_continuation = .false.
+                case default
+                    write(stderr, '(A)') 'fpx: error: unknown option '//args(i)%chars
+                    stop 1, quiet = .true.
                 end select
             else
                 if (.not. allocated(infile)) then

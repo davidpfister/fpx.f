@@ -90,7 +90,7 @@
 !!     [in]  (empty line or 'quit' to exit)
 !! @endcode
 module fpx_parser
-    use, intrinsic :: iso_fortran_env, only: stdout => output_unit, iostat_end, stdin => input_unit
+    use, intrinsic :: iso_fortran_env, only: stdout => output_unit, iostat_end, iostat_eor, stdin => input_unit
     use, intrinsic :: iso_c_binding, only: c_char, c_size_t, c_ptr, c_null_ptr, c_associated, c_funloc
     use fpx_constants
     use fpx_string
@@ -153,8 +153,8 @@ module fpx_parser
     logical        :: at_end_of_file                    !< Processing the lines still pending at end of file
     character(:), allocatable :: res                    !< Accumulated result line buffers
     character(:), allocatable :: tmp                    !< Accumulated temporary line buffers
-    character(MAX_LINE_LEN)   :: line                   !< Raw input line
-    character(MAX_LINE_LEN)   :: continued_line         !< Raw and continued input line
+    character(:), allocatable :: line                   !< Raw input line
+    character(:), allocatable :: continued_line         !< Raw and continued input line
     integer :: iline                                    !< Current line number position
     integer :: icontinuation                            !< Continuation position
     character(*), parameter :: IDENT_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_' !< Name characters
@@ -305,7 +305,7 @@ contains
         in_block_comment = .false.; in_loop_directive = .false.; at_end_of_file = .false.
         call reset_forloop()
         icontinuation = 1; iline = 0
-        continued_line = ''; res = ''; tmp = ''
+        continued_line = ''; res = ''; tmp = ''; line = ''
 
         call preprocess_unit(iunit, ounit, macros, .false.)
         deallocate(macros)
@@ -349,7 +349,7 @@ contains
 
         do
             if (global%interactive) write(*, '(/a)', advance='no') ' [in]  '  ! Command line prompt
-            read(iunit, '(A)', iostat=ierr) line
+            call read_line(iunit, line, ierr)
 
             if (global%interactive) then
                 if (line == '') exit
@@ -366,6 +366,7 @@ contains
                 ! next line are dropped, but blanks that separate two names or
                 ! numbers become one space, so that they are not glued into a
                 ! single token (a\ then '   b' gives 'a b', not 'ab').
+                icontinuation = min(icontinuation, len(continued_line))
                 if (icontinuation > 0 .and. len_trim(line) > 0 .and. verify(line(1:1), ' ' // achar(9)) == 0) then
                     if (verify(continued_line(icontinuation:icontinuation), IDENT_CHARS) == 0 .and. &
                             verify(head(adjustl(line)), IDENT_CHARS) == 0) then
@@ -479,6 +480,38 @@ contains
                     label=label_type('Trailing new line "\"', len(trim(line)), 1), &
                     source=name), &
                     trim(line), iline))
+        end if
+    end subroutine
+
+    !> Read a whole record, whatever its length.
+    !!
+    !! The record is read in chunks with non-advancing input. A last line
+    !! without a line terminator is returned like any other line.
+    !!
+    !! @param[in]  iunit Input unit
+    !! @param[out] line  The record, without its line terminator
+    !! @param[out] ierr  0 on success, otherwise the `iostat` of the read
+    !!                   (`iostat_end` at the end of the file)
+    !!
+    !! @ingroup group_parser
+    subroutine read_line(iunit, line, ierr)
+        integer, intent(in)                     :: iunit
+        character(:), allocatable, intent(out)  :: line
+        integer, intent(out)                    :: ierr
+        !private
+        character(MAX_LINE_LEN) :: chunk
+        integer :: n
+
+        line = ''
+        do
+            read(iunit, '(A)', advance='no', size=n, iostat=ierr) chunk
+            line = line // chunk(:n)
+            if (ierr /= 0) exit
+        end do
+        if (ierr == iostat_eor) then
+            ierr = 0
+        else if (ierr == iostat_end .and. len(line) > 0) then
+            ierr = 0  ! last line without a line terminator
         end if
     end subroutine
 

@@ -6,7 +6,9 @@ TESTPROGRAM(test_cli)
         use fpx_string, only: starts_with
 
         character(256), allocatable :: lines(:)
+        character(:), allocatable :: fpx
         integer :: exitstat, cmdstat, i, iline
+        logical :: exists
 #ifdef _FPM
 #ifdef _WIN32
         character(*), parameter :: fpmcmd   = 'fpm run --runner > tests\output.txt'
@@ -49,6 +51,11 @@ TESTPROGRAM(test_cli)
             end if
         end do
 #ifdef _FPM
+        fpx = trim(lines(iline))
+#else
+        fpx = join('..', trim(lines(iline)))
+#endif
+#ifdef _FPM
         call execute_command_line(trim(lines(iline))//fpxcmd, exitstat = exitstat, cmdstat = cmdstat)
 #else
         call execute_command_line(join('..', trim(lines(iline))//fpxcmd), exitstat = exitstat, cmdstat = cmdstat)
@@ -81,5 +88,19 @@ TESTPROGRAM(test_cli)
             EXPECT_STREQ(trim(lines(3)), 'no_win32 = 1')
             EXPECT_STREQ(trim(lines(4)), 'from_include_dir = 1')
         end if
+
+        ! B43: an unknown option is an error and no file is processed
+        call execute_command_line(fpx//' --no-such-option'//defcmd, exitstat = exitstat, cmdstat = cmdstat)
+        EXPECT_EQ(exitstat, 1)
+        EXPECT_EQ(cmdstat, 0)
+        inquire(file=defout, exist=exists)
+        EXPECT_TRUE(.not. exists)
+        ! B43: the documented options are accepted
+        call execute_command_line(fpx//' --std --extra-macros --no-explicit-conti'//defcmd, &
+                exitstat = exitstat, cmdstat = cmdstat)
+        EXPECT_EQ(exitstat, 0)
+        EXPECT_EQ(cmdstat, 0)
+        call getlines(defout, lines, keepall = .false., delete = .true.)
+        EXPECT_EQ(size(lines), 4)
     END_TEST
 END_TESTPROGRAM

@@ -80,6 +80,7 @@ module fpx_macro
             expand_all, &
             is_defined, &
             check_macro_name, &
+            directive_name, &
             read_unit, &
             preprocess_line
 
@@ -542,7 +543,7 @@ contains
             !private
             character(:), allocatable :: args_str, temp, va_args
             character(:), allocatable :: token1, token2, prefix, suffix
-            type(string) :: arg_values(MAX_PARAMS)
+            type(string), allocatable :: arg_values(:)
             integer :: c, i, j, k, n, pos, start, arg_start, nargs
             integer :: m_start, m_end, token1_start, token2_stop
             logical :: isopened, found
@@ -629,6 +630,8 @@ contains
                                     paren_level = 1
                                     arg_start = start + 1
                                     nargs = 0
+                                    if (allocated(arg_values)) deallocate(arg_values)
+                                    allocate(arg_values(MAX_PARAMS))
                                     aquote = ' '
                                     j = arg_start
                                     do while (j <= len(expanded) .and. paren_level > 0)
@@ -642,11 +645,12 @@ contains
                                             if (expanded(j:j) == '(') paren_level = paren_level + 1
                                             if (expanded(j:j) == ')') paren_level = paren_level - 1
                                             if (paren_level == 1 .and. expanded(j:j) == ',' .or. paren_level == 0) then
-                                                if (nargs < MAX_PARAMS) then
-                                                    nargs = nargs + 1
-                                                    arg_values(nargs) = trim(adjustl(expanded(arg_start:j - 1)))
-                                                    arg_start = j + 1
-                                                end if
+                                                ! The argument list grows as needed: a call
+                                                ! has no limit on its number of arguments.
+                                                if (nargs == size(arg_values)) arg_values = [arg_values, arg_values]
+                                                nargs = nargs + 1
+                                                arg_values(nargs) = trim(adjustl(expanded(arg_start:j - 1)))
+                                                arg_start = j + 1
                                             end if
                                         end if
                                         j = j + 1
@@ -962,6 +966,55 @@ contains
         end function
     end function
 
+    !> Return the macro name operand of a directive such as `#ifdef`,
+    !! `#ifndef`, `#elifdef`, `#elifndef` or `#undef`.
+    !!
+    !! The name is the identifier that follows the directive keyword. A
+    !! comment after it (`! ...` or `// ...`) is ignored; any other text
+    !! is ignored with a warning, as in C.
+    !!
+    !! @param[in] ctx   Source context of the directive line
+    !! @param[in] token Directive keyword, in lower case (e.g. `'ifdef'`)
+    !! @return          The macro name (empty if there is none)
+    !!
+    !! @b Examples
+    !! @code{.f90}
+    !! ! ctx%content = '#ifdef X ! comment'
+    !! name = directive_name(ctx, 'ifdef')  ! name = 'X'
+    !! @endcode
+    !!
+    !! @ingroup group_macro
+    function directive_name(ctx, token) result(name)
+        type(context), intent(in)   :: ctx
+        character(*), intent(in)    :: token
+        character(:), allocatable   :: name
+        !private
+        character(*), parameter :: ident = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'
+        integer :: pos, first, last, extra
+
+        pos = index(lowercase(ctx%content), token) + len(token)
+        first = pos + verify(ctx%content(pos:), ' ' // achar(9)) - 1
+        if (first < pos) then  ! nothing after the keyword
+            name = ''
+            return
+        end if
+        last = first + verify(ctx%content(first:), ident) - 2
+        if (last < first - 1) last = len(ctx%content)  ! the name ends the line
+        name = ctx%content(first:last)
+        if (last >= len_trim(ctx%content)) return
+        extra = last + verify(ctx%content(last + 1:), ' ' // achar(9))
+        if (ctx%content(extra:extra) == '!') return
+        if (extra < len(ctx%content)) then
+            if (ctx%content(extra:extra + 1) == '//') return
+        end if
+        call printf(render(diagnostic_report(LEVEL_WARNING, &
+                message='Extra tokens', &
+                label=label_type('Extra tokens at end of #' // token // ' directive', &
+                extra, len_trim(ctx%content) - extra + 1), &
+                source=trim(ctx%path)), &
+                trim(ctx%content), ctx%line))
+    end function
+
     !> Check that a string is a valid macro name.
     !!
     !! A macro name is an identifier: a letter or underscore followed by
@@ -1248,15 +1301,20 @@ contains
         type(macro), intent(in)                 :: m
         !private
         integer :: j, count
+        type(macro) :: tmp
 
         if (.not. allocated(this)) allocate(this(0))
         count = size(this)
         call add_to(this, m)
+        ! A macro that is already defined is replaced where it is.
+        if (size(this) == count) return
 
-        do j = count, i + 1, -1
+        ! add_to appended it: move it to position i (clamped to the table).
+        tmp = this(count + 1)
+        do j = count + 1, max(1, min(i, count + 1)) + 1, -1
             this(j) = this(j - 1)
         end do
-        this(i) = m
+        this(max(1, min(i, count + 1))) = tmp
     end subroutine
 
     !> Return number of defined macros

@@ -302,11 +302,10 @@ contains
         character(*), intent(in)                    :: token
         !private
         character(:), allocatable :: name
-        integer :: i, n, pos
+        integer :: i, n
 
         n = size_of(macros)
-        pos = index(lowercase(ctx%content), token) + len(token)
-        name = trim(adjustl(ctx%content(pos:)))
+        name = directive_name(ctx, token)
         do i = 1, n
             if (macros(i) == name) then
                 call remove(macros, i)
