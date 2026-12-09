@@ -49,12 +49,16 @@ console(main)
         integer :: i, j, nargs
         character(:), allocatable :: infile, outfile
         character(:), allocatable :: opt, val, name, errmsg
-#if defined(_VERSION)
-       character(*), parameter :: version = _VERSION
+        character(32) :: version
+        ! The version comes as integers from the build (fpm.toml): a quoted
+        ! string macro loses its quotes in the shell on Linux and macOS.
+#if defined(_VERSION_MAJOR) && defined(_VERSION_MINOR) && defined(_VERSION_PATCH)
+        integer, parameter :: version_numbers(3) = [_VERSION_MAJOR, _VERSION_MINOR, _VERSION_PATCH]
 #else
-       character(*), parameter :: version = '0.0.0'
+        integer, parameter :: version_numbers(3) = [0, 0, 0]
 #endif
 
+        write(version, '(I0,".",I0,".",I0)') version_numbers
         global%is_standalone = .true.
         
         call add(global%macros, macro('__STDF__','1'))
@@ -132,7 +136,7 @@ console(main)
             if (args(i)%chars(1:1) == '-') then
                 select case(args(i)%chars(2:))
                 case ('v', '-version')
-                    write(*, '(*(A,/))') 'Version:          '//version,     &
+                    write(*, '(*(A,/))') 'Version:          '//trim(version), &
                                          'Description:      Fortran preprocessor in modern Fortran', &
                                          'Copyright (C):    2025 davidpfister', &
                                          'License:          MIT', &

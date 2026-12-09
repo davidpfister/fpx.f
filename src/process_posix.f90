@@ -67,7 +67,7 @@ contains
     !!
     !! @ingroup group_process
     function get_process_name_posix(pid) result(name)
-        integer(int64), intent(in) :: pid
+        integer, intent(in) :: pid
         character(:), allocatable  :: name
 
         name = process_name_proc(pid)
@@ -83,7 +83,7 @@ contains
     !!
     !! @ingroup group_process
     function process_name_proc(pid) result(name)
-        integer(int64), intent(in) :: pid
+        integer, intent(in) :: pid
         character(:), allocatable :: name
         !private
         character(64)  :: filename
@@ -115,7 +115,7 @@ contains
     !!
     !! @ingroup group_process
     function process_name_ps(pid) result(name)
-        integer(int64), intent(in) :: pid
+        integer, intent(in) :: pid
         character(:), allocatable :: name
         !private
         character(64)  :: command, tmpfile

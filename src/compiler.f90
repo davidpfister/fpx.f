@@ -85,43 +85,30 @@ contains
         end if
     end function
     
+    !> Name of the parent process when it is a known Fortran compiler (fpx
+    !! run by the compiler as its preprocessor), otherwise an empty string.
+    !!
+    !! Only the direct parent is inspected: the process API returns the parent
+    !! of the current process, so there is no walk up the process tree.
     function get_caller_name() result(res)
 #ifdef _WIN32
         use fpx_process_windows, only: get_parent_pid_windows, get_process_name_windows
+#else
+        use fpx_process_posix, only: get_parent_pid_posix, get_process_name_posix
+#endif
         character(:), allocatable :: res
         !private
         integer :: pid
 
-        pid = 1
-        
-        do while (pid > 0)
-            pid = get_parent_pid_windows()
-            if (pid <= 1) then
-                res = ''
-                exit
-            end if
-            res = get_process_name_windows(pid)
-            if (is_compiler(res)) exit
-        end do
+        res = ''
+#ifdef _WIN32
+        pid = get_parent_pid_windows()
+        if (pid > 1) res = get_process_name_windows(pid)
 #else
-        use fpx_process_posix, only: get_parent_pid_posix, get_process_name_posix
-        !private
-        character(:), allocatable :: res
-        !private
-        integer :: pid
-        
-        pid = 1
-        
-        do while (pid > 0)
-            pid = get_parent_pid_posix()
-            if (pid <= 1) then
-                res = ''
-                exit
-            end if
-            res = get_process_name_posix(pid)
-            if (is_compiler(res)) exit
-        end do
+        pid = get_parent_pid_posix()
+        if (pid > 1) res = get_process_name_posix(pid)
 #endif
+        if (.not. is_compiler(res)) res = ''
     end function
 
     !> Return a normalized executable name.
