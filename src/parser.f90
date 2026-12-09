@@ -96,7 +96,7 @@ module fpx_parser
     use fpx_string
     use fpx_logging
     use fpx_macro
-    use fpx_date, only: reset_build_date
+    use fpx_compiler, only: get_compiler
     use fpx_conditional
     use fpx_define
     use fpx_diagnostics
@@ -280,7 +280,6 @@ contains
         type(macro), allocatable :: macros(:)
 
         call reset_diagnostics()
-        call reset_build_date()
         if (present(filepath)) then
             name = source_name(filepath)
         else if (iunit == stdin) then
@@ -291,6 +290,11 @@ contains
         end if
         if (.not. allocated(global%macros)) allocate(global%macros(0))
         allocate(macros(size_of(global%macros)), source=global%macros)
+        ! __COMPILER__ is the compiler that runs fpx when fpx is the standalone
+        ! preprocessor (FC, or the calling compiler), and the compiler that
+        ! built fpx when it is used as a library.
+        if (global%extra_macros .and. .not. is_defined('__COMPILER__', macros)) &
+            call add(macros, '__COMPILER__', get_compiler(global%is_standalone))
         if (.not. allocated(global%undef)) allocate(global%undef(0))
         if (.not. allocated(global%includedir)) allocate(global%includedir(0))
 
@@ -562,6 +566,9 @@ contains
         active = is_active()
         ctx = context(trimmed_line, linenum, filepath)
         if (head(trimmed_line) == '#') then
+            ! Directives (#if, #ifdef, ...) see the predefined macros of this
+            ! line; other lines get them from expand_all.
+            call update_builtin_macros(macros, ctx, global%extra_macros)
             if (len(trimmed_line) == 1) then
                 return  !null directive
             else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'for') .and. global%support_forloop .and. active) then
@@ -617,7 +624,7 @@ contains
                 rst = trimmed_line
             else
                 rst = adjustl(expand_all(ctx, macros, stch, global%extra_macros, global%implicit_continuation, &
-                        global%implicit_continuation, global%is_standalone, &
+                        global%implicit_continuation, &
                         final=at_end_of_file .or. global%disable_continuation))
             end if
         end if
@@ -638,12 +645,7 @@ contains
         character(:), allocatable :: dir, prefix
         integer :: n, i
 
-        res = trim(filepath)
-        ! A path relative to the current directory is shown without './'
-        do while (len(res) > 2)
-            if (res(1:2) /= './' .and. res(1:2) /= '.\') exit
-            res = res(3:)
-        end do
+        res = strip_dot(trim(filepath))
         dir = cwd()
         n = len(dir)
         if (n == 0 .or. len(res) <= n + 1) return
@@ -656,7 +658,21 @@ contains
 #ifdef _WIN32
         prefix = lowercase(prefix); dir = lowercase(dir)
 #endif
-        if (prefix == dir) res = res(n + 2:)
+        ! Some compilers give the name of an open file as the current
+        ! directory joined to the name it was opened with ('<cwd>/./x.inc').
+        if (prefix == dir) res = strip_dot(res(n + 2:))
+    contains
+        !> The path without its leading './' segments.
+        pure function strip_dot(path) result(r)
+            character(*), intent(in)  :: path
+            character(:), allocatable :: r
+
+            r = path
+            do while (len(r) > 2)
+                if (r(1:2) /= './' .and. r(1:2) /= '.\') exit
+                r = r(3:)
+            end do
+        end function
     end function
 
     !> Remove the C block comments from a line.

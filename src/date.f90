@@ -32,8 +32,6 @@
 !!
 !!    dt = now()
 !!
-!!    dt = build_date()
-!!
 !!    print *, '__DATE__      -> ', dt%to_string('MMM d yyyy')
 !!    print *, '__TIME__      -> ', dt%to_string('HH:mm:ss')
 !!    print *, '__TIMESTAMP__ -> ', dt%to_string('ddd MMM d HH:mm:ss yyyy')
@@ -72,7 +70,7 @@ module fpx_date
     use, intrinsic :: iso_fortran_env, only: i1 => int8, i2 => int16
     implicit none; private
 
-    public :: now, build_date, reset_build_date
+    public :: now
 
     !> Compact representation of date and time
     !! Stores all components in minimal integer kinds to reduce memory usage.
@@ -166,11 +164,6 @@ module fpx_date
         !! @endcond
     end interface
 
-    !> Date and time of the current run, taken at the first call to
-    !! @ref build_date (see @ref reset_build_date).
-    type(datetime), save :: run_date
-    logical, save :: has_run_date = .false.
-
 contains
 
     !> Constructor
@@ -227,32 +220,6 @@ contains
         res%millisecond = int(values(8), kind=i2)
     end function
 
-    !> Return the date and time of the current run: the current local time,
-    !! taken at the first call and returned unchanged by the next ones, so that
-    !! every line of a run sees the same `__DATE__`, `__TIME__` and
-    !! `__TIMESTAMP__` (as in C). C gives the modification time of the source
-    !! file for `__TIMESTAMP__`, which standard Fortran cannot read.
-    !! @return the datetime object of the current run
-    !!
-    !! @ingroup group_date
-    function build_date() result(res)
-        type(datetime)  :: res
-
-        if (.not. has_run_date) then
-            run_date = now()
-            has_run_date = .true.
-        end if
-        res = run_date
-    end function
-
-    !> Forget the date and time of the previous run: the next call to
-    !! @ref build_date takes them again. Called at the start of each
-    !! preprocessing run.
-    !!
-    !! @ingroup group_date
-    subroutine reset_build_date()
-        has_run_date = .false.
-    end subroutine
 
     !> Returns the day of the week calculated using Zeller's congruence.
     !! Returned value is an integer scalar in the range [0-6], such that:

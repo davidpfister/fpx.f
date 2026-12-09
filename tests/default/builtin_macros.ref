@@ -1,0 +1,8 @@
+! Regression test: the predefined macros are entries of the macro table
+line_in_if = 1
+defined_builtins = 1
+defined_filename = 1
+here = 12
+quoted = '__LINE__ __FILE__'
+my__LINE__name = 1
+back = 16

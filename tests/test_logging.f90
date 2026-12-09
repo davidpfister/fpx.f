@@ -372,6 +372,49 @@ TESTPROGRAM(test_logging)
         close(u, status='delete')
     END_TEST
 
+    ! Used as a library, fpx gives the compiler that built it as __COMPILER__
+    TEST('test_compiler_macro')
+        use fpx_global
+        use fpx_compiler, only: get_compiler
+        use fpx_parser, only: preprocess
+
+        character(256) :: line
+        integer :: u, ios
+
+        EXPECT_TRUE(.not. global%is_standalone)
+        open(newunit=u, file='compiler_macro.F90', status='replace', action='write')
+        write(u, '(A)') 'c = __COMPILER__'
+        close(u)
+        call preprocess('compiler_macro.F90', 'compiler_macro.out')
+        open(newunit=u, file='compiler_macro.out', status='old', action='read')
+        read(u, '(A)', iostat=ios) line
+        close(u, status='delete')
+        open(newunit=u, file='compiler_macro.F90', status='old')
+        close(u, status='delete')
+        EXPECT_STREQ(trim(line), 'c = ' // get_compiler(.false.))
+    END_TEST
+
+    ! A file named '<cwd>/./name' (as INQUIRE gives it with ifx on Linux) is
+    ! shown as 'name' by __FILE__ and diagnostics
+    TEST('test_source_name')
+        use fpx_path, only: cwd
+        use fpx_parser, only: preprocess
+
+        character(256) :: line
+        integer :: u, ios
+
+        open(newunit=u, file='source_name.F90', status='replace', action='write')
+        write(u, '(A)') 'f = __FILE__'
+        close(u)
+        call preprocess(cwd() // '/./source_name.F90', 'source_name.out')
+        open(newunit=u, file='source_name.out', status='old', action='read')
+        read(u, '(A)', iostat=ios) line
+        close(u, status='delete')
+        open(newunit=u, file='source_name.F90', status='old')
+        close(u, status='delete')
+        EXPECT_STREQ(trim(line), 'f = "source_name.F90"')
+    END_TEST
+
     TEST('test_logging')
         use fpx_logging
 

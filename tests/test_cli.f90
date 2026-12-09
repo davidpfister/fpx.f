@@ -111,6 +111,28 @@ TESTPROGRAM(test_cli)
         EXPECT_EQ(cmdstat, 0)
         call getlines(defout, lines, keepall = .false., delete = .true.)
         EXPECT_EQ(size(lines), 4)
+
+        ! The standalone preprocessor gives FC as __COMPILER__
+        block
+            integer :: u
+            open(newunit=u, file='compiler_macro.F90', status='replace', action='write')
+            write(u, '(A)') 'c = __COMPILER__'
+            close(u)
+        end block
+#ifdef _WIN32
+        call execute_command_line('set "FC=myfc" && '//fpx//' compiler_macro.F90 compiler_macro.out', &
+                exitstat = exitstat, cmdstat = cmdstat)
+#else
+        call execute_command_line('FC=myfc '//fpx//' compiler_macro.F90 compiler_macro.out', &
+                exitstat = exitstat, cmdstat = cmdstat)
+#endif
+        EXPECT_EQ(exitstat, 0)
+        call getlines('compiler_macro.out', lines, keepall = .false., delete = .true.)
+        EXPECT_EQ(size(lines), 1)
+        if (size(lines) == 1) then
+            EXPECT_STREQ(trim(lines(1)), 'c = myfc')
+        end if
+        call remove_file('compiler_macro.F90')
     END_TEST
 
 END_TESTPROGRAM

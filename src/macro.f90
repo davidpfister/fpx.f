@@ -78,6 +78,7 @@ module fpx_macro
 
     public :: expand_macros, &
             expand_all, &
+            update_builtin_macros, &
             is_defined, &
             check_macro_name, &
             directive_name, &
@@ -302,11 +303,10 @@ contains
     !!
     !! This routine represents the complete user-visible expansion phase.
     !!
-    !! Expansion proceeds in two steps:
-    !! 1. User-defined macros are expanded recursively through
-    !!    @ref expand_macros.
-    !! 2. Built-in predefined macros are substituted using the current
-    !!    preprocessing context.
+    !! The predefined macros are entries of the macro table, updated for the
+    !! line by @ref update_builtin_macros, so they are expanded in the same
+    !! single pass as the user-defined macros (@ref expand_macros), with the
+    !! same rules (not inside string literals, `#` and `##`, `#if`).
     !!
     !! Supported predefined macros include:
     !! - `__FILE__`
@@ -336,108 +336,84 @@ contains
     !! @return Expanded line with all macros and predefined tokens replaced
     !!
     !! @ingroup group_macro
-    function expand_all(ctx, macros, stitch, has_extra, implicit_conti, dollar_insert, is_standalone, final) result(expanded)
+    function expand_all(ctx, macros, stitch, has_extra, implicit_conti, dollar_insert, final) result(expanded)
         type(context), intent(in)               :: ctx
         type(macro), allocatable, intent(inout) :: macros(:)
         logical, intent(out)                    :: stitch
         logical, intent(in)                     :: has_extra
         logical, intent(in)                     :: implicit_conti
         logical, intent(in)                     :: dollar_insert
-        logical, intent(in)                     :: is_standalone
         logical, intent(in), optional           :: final
         character(:), allocatable :: expanded
-        !private
-        integer :: pos, start, sep, dot, imacro
-        type(datetime) :: date
 
-        if (has_extra) then
-            if (.not. is_defined('__FUNC__', macros, imacro)) then
-                call add(macros, '__FUNC__', '')
-            end if
-            
-            if (.not. is_defined('__COMPILER__', macros, imacro)) then
-                call add(macros, '__COMPILER__', get_compiler(.false.))
-            end if
-        end if
-
+        call update_builtin_macros(macros, ctx, has_extra)
         expanded = expand_macros(ctx%content, macros, stitch, implicit_conti, dollar_insert, ctx, final=final)
-
-        ! The date and time of a run are taken once, at their first use, so
-        ! that every line of the run sees the same values (as in C).
-        if (index(expanded, '__DATE__') > 0 .or. index(expanded, '__TIME__') > 0 .or. &
-                (has_extra .and. index(expanded, '__TIMESTAMP__') > 0)) then
-            date = build_date()
-        end if
-        
-        ! Substitute __FILE__ (relative path to working directory)
-        pos = 1
-        do while (pos > 0)
-            pos = index(expanded, '__FILE__')
-            if (pos > 0) then
-                start = pos + len('__FILE__')
-                expanded = trim(expanded(:pos - 1) // '"' // trim(ctx%path) // '"' // trim(expanded(start:)))
-            end if
-        end do
-
-        ! Substitute __LINE__
-        pos = 1
-        do while (pos > 0)
-            pos = index(expanded, '__LINE__')
-            if (pos > 0) then
-                if (pos > 0) then
-                    start = pos + len('__LINE__')
-                    expanded = trim(expanded(:pos - 1) // tostring(ctx%line) // trim(expanded(start:)))
-                end if
-            end if
-        end do
-
-        ! Substitute __DATE__
-        pos = 1
-        do while (pos > 0)
-            pos = index(expanded, '__DATE__')
-            if (pos > 0) then
-                if (pos > 0) then
-                    start = pos + len('__DATE__')
-                    expanded = trim(expanded(:pos - 1) // '"' // date%to_string('MMM d yyyy') // '"' // trim(expanded(start:)))
-                end if
-            end if
-        end do
-
-        ! Substitute __TIME__
-        pos = 1
-        do while (pos > 0)
-            pos = index(expanded, '__TIME__')
-            if (pos > 0) then
-                if (pos > 0) then
-                    start = pos + len('__TIME__')
-                    expanded = trim(expanded(:pos - 1) // '"' // date%to_string('HH:mm:ss') // '"' // trim(expanded(start:)))
-                end if
-            end if
-        end do
-
-        if (has_extra) then
-            ! Substitute __FILENAME__
-            pos = 1; do while (pos > 0)
-                pos = index(expanded, '__FILENAME__')
-                if (pos > 0) then
-                    start = pos + len('__FILENAME__')
-                    expanded = trim(expanded(:pos - 1) // '"' // filename(ctx%path, .true.) // '"' // trim(expanded(start:)))
-                end if
-            end do
-
-            ! Substitute __TIMESTAMP__
-            pos = 1; do while (pos > 0)
-                pos = index(expanded, '__TIMESTAMP__')
-                if (pos > 0) then
-                    if (pos > 0) then
-                        start = pos + len('__TIMESTAMP__')
-                        expanded = trim(expanded(:pos - 1) // '"' // date%to_string('ddd MMM d HH:mm:ss yyyy') // '"' &
-                                // trim(expanded(start:)))
-                    end if
-                end if
-            end do
-        end if
     end function
+
+    !> Add the predefined macros to a macro table, or update their values,
+    !! for the line of a context.
+    !!
+    !! The predefined macros are ordinary object-like entries of the table,
+    !! so they are expanded with the user-defined macros in a single pass,
+    !! and `#if`, `#ifdef` and `defined()` see them, as in C:
+    !! - `__FILE__`, `__LINE__`: updated for each line (`__FILE__` only
+    !!   when the file changes, e.g. in an included file or after `#line`)
+    !! - `__DATE__`, `__TIME__`: the date and time of the run, taken when
+    !!   they are added, at the first line; each run starts from a fresh table,
+    !!   so every line of a run sees the same values. (C gives the modification
+    !!   time of the source file for `__TIMESTAMP__`, which standard Fortran
+    !!   cannot read: fpx gives the time of the run.)
+    !! - with `has_extra`: `__FILENAME__`, `__TIMESTAMP__`, `__FUNC__`
+    !!   (kept up to date while lines are expanded) and `__COMPILER__`
+    !!   (when the table has none: the compiler that built fpx; the parser
+    !!   adds it at the start of a run, from the standalone setting)
+    !!
+    !! A predefined macro removed by `#undef` comes back at the next line.
+    !!
+    !! @param[inout] macros    Current macro table
+    !! @param[in]    ctx       Context of the line
+    !! @param[in]    has_extra Whether the non-standard macros are enabled
+    !!
+    !! @ingroup group_macro
+    subroutine update_builtin_macros(macros, ctx, has_extra)
+        type(macro), allocatable, intent(inout) :: macros(:)
+        type(context), intent(in)               :: ctx
+        logical, intent(in)                     :: has_extra
+        !private
+        type(datetime) :: date
+        logical :: has_date
+
+        if (.not. allocated(macros)) allocate(macros(0))
+        call set('__FILE__', '"' // trim(ctx%path) // '"')
+        call set('__LINE__', tostring(ctx%line))
+        has_date = is_defined('__DATE__', macros) .and. is_defined('__TIME__', macros)
+        if (has_extra) has_date = has_date .and. is_defined('__TIMESTAMP__', macros)
+        if (.not. has_date) then
+            date = now()
+            call set('__DATE__', '"' // date%to_string('MMM d yyyy') // '"')
+            call set('__TIME__', '"' // date%to_string('HH:mm:ss') // '"')
+            if (has_extra) call set('__TIMESTAMP__', '"' // date%to_string('ddd MMM d HH:mm:ss yyyy') // '"')
+        end if
+        if (has_extra) then
+            call set('__FILENAME__', '"' // filename(ctx%path, .true.) // '"')
+            if (.not. is_defined('__FUNC__', macros)) call add(macros, '__FUNC__', '')
+            if (.not. is_defined('__COMPILER__', macros)) call add(macros, '__COMPILER__', get_compiler(.false.))
+        end if
+    contains
+        !> Define `name` as `val`, or update its value.
+        subroutine set(name, val)
+            character(*), intent(in) :: name
+            character(*), intent(in) :: val
+            !private
+            integer :: k
+
+            if (is_defined(name, macros, k)) then
+                if (macros(k)%value /= val) macros(k)%value = val
+            else
+                call add(macros, name, val)
+            end if
+        end subroutine
+    end subroutine
 
     !> Recursively expand user-defined macros.
     !!
