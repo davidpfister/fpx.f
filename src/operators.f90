@@ -729,7 +729,9 @@ contains
                 else if (tokens(k)%value == '/') then
                     val = left / right
                 else
-                    val = modulo(left, right)
+                    ! C remainder: the sign follows the dividend, as Fortran mod
+                    ! (modulo would follow the divisor).
+                    val = mod(left, right)
                 end if
             end if
             left = val

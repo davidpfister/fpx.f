@@ -285,8 +285,8 @@ contains
     !> Process a `#undef` directive.
     !!
     !! Removes the specified macro from the active macro table.
-    !! If the requested symbol is not currently defined, a warning
-    !! diagnostic is emitted.
+    !! Undefining a name that is not defined does nothing, as in C
+    !! (`#undef X` before `#define X` is a common idiom).
     !!
     !! @param[in]    ctx
     !!   Source context containing the complete `#undef` directive.
@@ -313,13 +313,5 @@ contains
                 exit
             end if
         end do
-
-        if (i > n) then
-            call printf(render(diagnostic_report(LEVEL_WARNING, &
-                    message='Unknown macro', &
-                    label=label_type(name // ' not found', pos, len(name)), &
-                    source=ctx%path), &
-                    trim(ctx%content)))
-        end if
     end subroutine
 end module

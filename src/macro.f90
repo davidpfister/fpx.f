@@ -361,7 +361,12 @@ contains
 
         expanded = expand_macros(ctx%content, macros, stitch, implicit_conti, dollar_insert, ctx, final=final)
 
-        date = now()
+        ! The date and time of a run are taken once, at their first use, so
+        ! that every line of the run sees the same values (as in C).
+        if (index(expanded, '__DATE__') > 0 .or. index(expanded, '__TIME__') > 0 .or. &
+                (has_extra .and. index(expanded, '__TIMESTAMP__') > 0)) then
+            date = build_date()
+        end if
         
         ! Substitute __FILE__ (relative path to working directory)
         pos = 1
@@ -392,7 +397,7 @@ contains
             if (pos > 0) then
                 if (pos > 0) then
                     start = pos + len('__DATE__')
-                    expanded = trim(expanded(:pos - 1) // '"' // date%to_string('MMM-dd-yyyy') // '"' // trim(expanded(start:)))
+                    expanded = trim(expanded(:pos - 1) // '"' // date%to_string('MMM d yyyy') // '"' // trim(expanded(start:)))
                 end if
             end if
         end do
@@ -425,9 +430,8 @@ contains
                 if (pos > 0) then
                     if (pos > 0) then
                         start = pos + len('__TIMESTAMP__')
-                        expanded = trim(expanded(:pos - 1) // '"' // date%to_string('ddd MM yyyy') // ' ' // date%to_string(&
-                                'HH:mm:ss'&
-                                &) // '"' // trim(expanded(start:)))
+                        expanded = trim(expanded(:pos - 1) // '"' // date%to_string('ddd MMM d HH:mm:ss yyyy') // '"' &
+                                // trim(expanded(start:)))
                     end if
                 end if
             end do
@@ -749,8 +753,10 @@ contains
                                         do while (pos > 0)
                                             pos = index(temp, '##')
                                             if (pos > 0) then
-                                                ! Find token1 (before ##)
-                                                k = pos - 1
+                                                ! Find token1 (before ##): the last word before the operator.
+                                                ! The text before it keeps its spacing; the blanks around
+                                                ! '##' are dropped.
+                                                k = len_trim(temp(:pos - 1))
                                                 if (k <= 0) then
                                                     call printf(render(diagnostic_report(LEVEL_ERROR, &
                                                             message='Syntax error', &
@@ -762,13 +768,9 @@ contains
                                                     cycle
                                                 end if
 
-                                                token1 = adjustr(temp(:k))
-                                                prefix = ''
-                                                token1_start = index(token1, ' ')
-                                                if (token1_start > 0) then
-                                                    prefix = token1(:token1_start)
-                                                    token1 = token1(token1_start + 1:)
-                                                end if
+                                                token1_start = index(temp(:k), ' ', back=.true.) + 1
+                                                prefix = temp(:token1_start - 1)
+                                                token1 = temp(token1_start:k)
 
                                                 ! Find token2 (after ##)
                                                 k = pos + 2

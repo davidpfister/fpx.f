@@ -515,7 +515,8 @@ contains
             warning_count = warning_count + 1
         end select
         if (present(message)) that%message = message
-        if (present(source)) that%source = source
+        ! Names often come from fixed-length variables: drop their padding.
+        if (present(source)) that%source = trim(source)
         if (present(label)) then
             if (allocated(that%label)) deallocate(that%label)
             select rank (label)

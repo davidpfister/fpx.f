@@ -32,9 +32,11 @@
 !!
 !!    dt = now()
 !!
-!!    print *, '__DATE__      -> ', dt%to_string('MMM-dd-yyyy')
+!!    dt = build_date()
+!!
+!!    print *, '__DATE__      -> ', dt%to_string('MMM d yyyy')
 !!    print *, '__TIME__      -> ', dt%to_string('HH:mm:ss')
-!!    print *, '__TIMESTAMP__ -> ', dt%to_string('ddd-MMM-yyyy HH:mm:ss')
+!!    print *, '__TIMESTAMP__ -> ', dt%to_string('ddd MMM d HH:mm:ss yyyy')
 !! ...
 !! @endcode
 !!
@@ -70,7 +72,7 @@ module fpx_date
     use, intrinsic :: iso_fortran_env, only: i1 => int8, i2 => int16
     implicit none; private
 
-    public :: now
+    public :: now, build_date, reset_build_date
 
     !> Compact representation of date and time
     !! Stores all components in minimal integer kinds to reduce memory usage.
@@ -164,6 +166,11 @@ module fpx_date
         !! @endcond
     end interface
 
+    !> Date and time of the current run, taken at the first call to
+    !! @ref build_date (see @ref reset_build_date).
+    type(datetime), save :: run_date
+    logical, save :: has_run_date = .false.
+
 contains
 
     !> Constructor
@@ -219,6 +226,33 @@ contains
         res%second = int(values(7), kind=i1)
         res%millisecond = int(values(8), kind=i2)
     end function
+
+    !> Return the date and time of the current run: the current local time,
+    !! taken at the first call and returned unchanged by the next ones, so that
+    !! every line of a run sees the same `__DATE__`, `__TIME__` and
+    !! `__TIMESTAMP__` (as in C). C gives the modification time of the source
+    !! file for `__TIMESTAMP__`, which standard Fortran cannot read.
+    !! @return the datetime object of the current run
+    !!
+    !! @ingroup group_date
+    function build_date() result(res)
+        type(datetime)  :: res
+
+        if (.not. has_run_date) then
+            run_date = now()
+            has_run_date = .true.
+        end if
+        res = run_date
+    end function
+
+    !> Forget the date and time of the previous run: the next call to
+    !! @ref build_date takes them again. Called at the start of each
+    !! preprocessing run.
+    !!
+    !! @ingroup group_date
+    subroutine reset_build_date()
+        has_run_date = .false.
+    end subroutine
 
     !> Returns the day of the week calculated using Zeller's congruence.
     !! Returned value is an integer scalar in the range [0-6], such that:
@@ -393,6 +427,11 @@ contains
     !! Supports many common patterns including those required for `__DATE__` and `__TIMESTAMP__`.
     !! Default format: 'yyyy-MM-ddTHH:mm:ss'
     !!
+    !! The C formats pad the day with a blank instead of a zero (`d`):
+    !! - 'MMM d yyyy' gives the `__DATE__` format, `Dec  8 2026`
+    !! - 'ddd MMM d HH:mm:ss yyyy' gives the `asctime` format of
+    !!   `__TIMESTAMP__`, `Tue Dec  8 12:14:59 2026`
+    !!
     !! @ingroup group_date
     function datetime_to_string(this, fmt) result(res)
         class(datetime), intent(in)          :: this
@@ -441,6 +480,20 @@ contains
         end select
 
         select case (dftfmt)
+        case ('MMM d yyyy')
+            write(res, '(a3,1x,i2,1x,i4.4)', iostat=ierr, iomsg=errmsg) &
+                    tmp, &
+                    this%day, &
+                    this%year
+        case ('ddd MMM d HH:mm:ss yyyy')
+            write(res, '(a3,1x,a3,1x,i2,1x,i2.2,2(":",i2.2),1x,i4.4)', iostat=ierr, iomsg=errmsg) &
+                    tmp2, &
+                    tmp, &
+                    this%day, &
+                    this%hour, &
+                    this%minute, &
+                    this%second, &
+                    this%year
         case ('MMM-dd-yyyy', 'MMM dd yyyy')
             write(res, '(a3,a1,i2.2,a1,i4.4)', iostat=ierr, iomsg=errmsg) &
                     tmp, &

@@ -236,6 +236,62 @@ TESTPROGRAM(test_logging)
         close(u, status='delete')
     END_TEST
 
+    ! Regression test for B35, B46 and B48: C formats for __DATE__, __TIME__
+    ! and __TIMESTAMP__, no padding after the file name of a diagnostic, and
+    ! no warning for #undef of a name that is not defined.
+    TEST('test_low_priority')
+        use fpx_logging
+        use fpx_parser, only: preprocess
+        use, intrinsic :: iso_fortran_env, only: error_unit
+
+        character(*), parameter :: months = 'JanFebMarAprMayJunJulAugSepOctNovDec'
+        character(*), parameter :: days = 'SunMonTueWedThuFriSat'
+        character(256) :: d, t, ts
+        character(:), allocatable :: msg
+        integer :: u, ios, values(8), day
+
+        open(newunit=u, file='low_priority.F90', status='replace', action='write')
+        write(u, '(A)') '#undef NEVER_DEFINED'
+        write(u, '(A)') '__DATE__'
+        write(u, '(A)') '__TIME__'
+        write(u, '(A)') '__TIMESTAMP__'
+        close(u)
+        call preprocess('low_priority.F90', 'low_priority.out')
+        EXPECT_EQ(warning_count, 0)
+        EXPECT_EQ(error_count, 0)
+        open(newunit=u, file='low_priority.out', status='old', action='read')
+        read(u, '(A)', iostat=ios) d
+        read(u, '(A)', iostat=ios) t
+        read(u, '(A)', iostat=ios) ts
+        close(u, status='delete')
+        open(newunit=u, file='low_priority.F90', status='old')
+        close(u, status='delete')
+        call date_and_time(values=values)
+
+        ! "Mmm dd yyyy", the day padded with a blank
+        EXPECT_EQ(len_trim(d), 13)
+        EXPECT_TRUE(index(months, d(2:4)) > 0)
+        read(d(6:7), '(I2)', iostat=ios) day
+        EXPECT_EQ(ios, 0)
+        EXPECT_TRUE(abs(day - values(3)) <= 1)
+        EXPECT_TRUE(d(6:6) /= '0')
+        ! "hh:mm:ss"
+        EXPECT_EQ(len_trim(t), 10)
+        EXPECT_STREQ(t(4:4) // t(7:7), '::')
+        ! "Ddd Mmm dd hh:mm:ss yyyy", consistent with __DATE__ and __TIME__
+        EXPECT_EQ(len_trim(ts), 26)
+        EXPECT_TRUE(index(days, ts(2:4)) > 0)
+        EXPECT_STREQ(ts(6:11), d(2:7))
+        EXPECT_STREQ(ts(13:20), t(2:9))
+        EXPECT_STREQ(ts(22:25), d(9:12))
+
+        ! B46: a padded file name is trimmed in the location header
+        nocolor = .true.
+        msg = render(diagnostic_report(LEVEL_ERROR, message='padded', &
+                label=label_type('here', 1, 1), source='padded.F90' // repeat(' ', 40)), 'x', 3)
+        EXPECT_TRUE(index(msg, '--> padded.F90:3:1-2') > 0)
+    END_TEST
+
     TEST('test_logging')
         use fpx_logging
 

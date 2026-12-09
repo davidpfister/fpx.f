@@ -96,6 +96,7 @@ module fpx_parser
     use fpx_string
     use fpx_logging
     use fpx_macro
+    use fpx_date, only: reset_build_date
     use fpx_conditional
     use fpx_define
     use fpx_diagnostics
@@ -279,6 +280,7 @@ contains
         type(macro), allocatable :: macros(:)
 
         call reset_diagnostics()
+        call reset_build_date()
         if (present(filepath)) then
             name = source_name(filepath)
         else if (iunit == stdin) then

@@ -1,0 +1,4 @@
+! Regression test for B34 and B50
+c_remainder = 1
+r = pqr
+call f(int_t, 2)
