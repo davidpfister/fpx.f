@@ -1,49 +1,65 @@
-<!-- HTML header for doxygen 1.9.1-->
-<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "https://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
-<html xmlns="http://www.w3.org/1999/xhtml" class="dark-mode">
-  <head>
-    <meta http-equiv="Content-Type" content="text/xhtml;charset=UTF-8"/>
-    <meta http-equiv="X-UA-Compatible" content="IE=9"/>
-    <meta name="viewport" content="width=device-width, initial-scale=1"/>
-    <meta name="author" content="SXS Collaboration">
-    <meta name="generator" content="Doxygen $doxygenversion"/>
-  <!--BEGIN PROJECT_NAME--><title>$projectname: $title</title><!--END PROJECT_NAME-->
-  <!--BEGIN !PROJECT_NAME--><title>$title</title><!--END !PROJECT_NAME-->
-  <link href="$relpath^tabs.css" rel="stylesheet" type="text/css"/>
-  <script type="text/javascript" src="$relpath^jquery.js"></script>
-  <script type="text/javascript" src="$relpath^dynsections.js"></script>
-  <script type="text/javascript" src="$relpath^doxygen-awesome-darkmode-toggle.js"></script>
-  <script type="text/javascript" src="$relpath^doxygen-awesome-fragment-copy-button.js"></script>
-  <script type="text/javascript" src="$relpath^doxygen-awesome-paragraph-link.js"></script>
-  <script type="text/javascript" src="$relpath^doxygen-awesome-interactive-toc.js"></script>
-  <script type="text/javascript" src="$relpath^doxygen-awesome-tabs.js"></script>
-  <script type="text/javascript" src="$relpath^custom.js"></script>
-  <script type="text/javascript">
-      DoxygenAwesomeFragmentCopyButton.init()
-      DoxygenAwesomeParagraphLink.init()
-      DoxygenAwesomeInteractiveToc.init()
-      DoxygenAwesomeTabs.init()
-  </script>
-  $treeview
-  $search
-  $mathjax
-  <script type="text/javascript" src="$relpath^nav-buttons.js"></script>
-  <script>
-    window.DOXYGEN_CONFIG = {
-        github: "https://github.com/davidpfister/fpx.f",
-        projectName: "$projectname", 
-        projectNumber: $projectnumber, 
-        projectBrief: "$projectbrief"
-    };
-  </script>
-  <script id="remove-top">
-    document.addEventListener("DOMContentLoaded", () => {
-    const top = document.getElementById("top");
-    if (top) top.remove();
-    });
-    </script>
-  <link href="$relpath^$stylesheet" rel="stylesheet" type="text/css" />
-  $extrastylesheet
-  </head>
-  <body>
-  <div id="top"><!-- do not remove this div, it is closed by doxygen! -->
+<!-- HTML header for doxygen 1.18.0 -->
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="$langISO">
+<head>
+<meta http-equiv="Content-Type" content="text/xhtml;charset=UTF-8"/>
+<meta name="generator" content="Doxygen $doxygenversion"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="description" content="$projectbrief"/>
+<!--BEGIN PROJECT_NAME--><title>$projectname: $title</title><!--END PROJECT_NAME-->
+<!--BEGIN !PROJECT_NAME--><title>$title</title><!--END !PROJECT_NAME-->
+<link rel="icon" type="image/png" href="$relpath^logo.png"/>
+<link href="$relpath^tabs.css" rel="stylesheet" type="text/css"/>
+<!--BEGIN HTML_DYNAMIC_SECTIONS-->
+<script type="text/javascript" src="$relpath^dynsections.js"></script>
+<!--END HTML_DYNAMIC_SECTIONS-->
+<!--BEGIN HTML_CODE_FOLDING-->
+<script type="text/javascript" src="$relpath^codefolding.js"></script>
+<!--END HTML_CODE_FOLDING-->
+<!-- doxygen-awesome extensions. The dark mode toggle applies the stored or system
+     preference as soon as it loads; its button is in the header below. -->
+<script type="text/javascript" src="$relpath^doxygen-awesome-darkmode-toggle.js"></script>
+<script type="text/javascript" src="$relpath^doxygen-awesome-fragment-copy-button.js"></script>
+<script type="text/javascript" src="$relpath^doxygen-awesome-paragraph-link.js"></script>
+<script type="text/javascript" src="$relpath^doxygen-awesome-tabs.js"></script>
+<script type="text/javascript">
+  DoxygenAwesomeFragmentCopyButton.init()
+  DoxygenAwesomeParagraphLink.init()
+  DoxygenAwesomeTabs.init()
+</script>
+$treeview
+$search
+$mathjax
+<link href="$relpath^$stylesheet" rel="stylesheet" type="text/css"/>
+$extrastylesheet
+<script type="text/javascript" src="$relpath^custom.js"></script>
+</head>
+<body>
+<!-- #top is measured by navtree.js to size the panels below it: keep the site
+     header inside it. -->
+<div id="top"><!-- do not remove this div, it is closed by doxygen! -->
+<header id="site-header">
+  <button id="sidebar-toggle" class="icon-button" type="button"
+          aria-label="Toggle navigation" aria-controls="side-nav" aria-expanded="true">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>
+  </button>
+  <a class="brand" href="$relpath^index.html">
+    <img class="brand-logo" src="$relpath^logo.png" alt="" width="28" height="28"/>
+    <span class="brand-text">
+      <span class="brand-name">$projectname<!--BEGIN PROJECT_NUMBER--> <span class="brand-version">v$projectnumber</span><!--END PROJECT_NUMBER--></span>
+      <!--BEGIN PROJECT_BRIEF--><span class="brand-brief">$projectbrief</span><!--END PROJECT_BRIEF-->
+    </span>
+  </a>
+  <!--BEGIN SEARCHENGINE-->
+  <div class="header-search">$searchbox</div>
+  <!--END SEARCHENGINE-->
+  <!-- filled by custom.js with the first level of the tree view -->
+  <nav id="header-nav" class="header-nav" aria-label="Sections"></nav>
+  <div class="header-actions">
+    <doxygen-awesome-dark-mode-toggle class="icon-button" title="Toggle light/dark mode"></doxygen-awesome-dark-mode-toggle>
+    <a class="icon-button" href="https://github.com/davidpfister/fpx.f" target="_blank" rel="noopener" title="metafor.f on GitHub" aria-label="GitHub repository">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"/></svg>
+    </a>
+  </div>
+</header>
+<!-- end header part -->
