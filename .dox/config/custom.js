@@ -1,350 +1,221 @@
-document.addEventListener("DOMContentLoaded", () => {
-  waitForNavTree();
-});
+/*
+ * Behaviour of the custom header (config/header.html) on top of Doxygen's tree view:
+ *   - sidebar toggle: collapses the tree on wide screens, opens it as a drawer on small ones;
+ *   - section links in the header, from the first level of the tree;
+ *   - previous / next links at the end of each page, in the order of the tree;
+ *   - the dark mode toggle icon and the position of the search results.
+ * The layout itself (heights, sidebar width) is left to Doxygen's navtree.js.
+ */
+(() => {
+  'use strict';
 
-function waitForNavTree() {
-  const interval = setInterval(() => {
-    const navTree = document.getElementById("nav-tree");
+  const root = document.documentElement;
+  const mobile = window.matchMedia('(max-width: 767px)');
+  const COLLAPSED_KEY = 'metafor-docs-sidebar-collapsed';
 
-    if (!navTree) return;
+  // Applied before the first paint: no flash of the sidebar when it is collapsed.
+  if (localStorage.getItem(COLLAPSED_KEY) === 'true') root.classList.add('sidebar-collapsed');
 
-    const items = navTree.querySelectorAll(".item");
-    if (items.length === 0) return;
+  /* ---------- sidebar ---------- */
 
-    clearInterval(interval);
+  function initSidebar() {
+    const button = document.getElementById('sidebar-toggle');
+    if (!button) return;
 
-    injectVitePressHeader(navTree);
-  }, 100);
-}
+    const backdrop = document.createElement('div');
+    backdrop.className = 'sidebar-backdrop';
+    document.body.appendChild(backdrop);
 
-function injectVitePressHeader(navTree) {
-  if (document.getElementById("vp-header")) return;
+    const update = () => {
+      const open = mobile.matches
+        ? root.classList.contains('sidebar-open')
+        : !root.classList.contains('sidebar-collapsed');
+      button.setAttribute('aria-expanded', String(open));
+    };
+    const closeDrawer = () => {
+      root.classList.remove('sidebar-open');
+      update();
+    };
 
-  const header = document.createElement("header");
-  header.id = "vp-header";
-  const githubUrl = window.DOXYGEN_CONFIG?.github || "";
-  const projectName = window.DOXYGEN_CONFIG?.projectName || "";
-  const projectNumber = window.DOXYGEN_CONFIG?.projectNumber || "";
-  const projectBrief = window.DOXYGEN_CONFIG?.projectBrief || "";
-
-  header.innerHTML = `
-    <div class="vp-left">
-      <img src="logo.png" class="vp-logo" />
-      ${
-      projectName, projectBrief, projectNumber
-        ?`<div><div><a href="index.html">${projectName}</a>&#160;<span id="projectnumber">v${projectNumber}</span></div><div id="projectbriefContainer"><span  id="projectbrief">${projectBrief}</span></div></div>`:""
+    button.addEventListener('click', () => {
+      if (mobile.matches) {
+        root.classList.toggle('sidebar-open');
+      } else {
+        localStorage.setItem(COLLAPSED_KEY, root.classList.toggle('sidebar-collapsed'));
       }
-    </div>
+      update();
+    });
+    backdrop.addEventListener('click', closeDrawer);
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && root.classList.contains('sidebar-open')) {
+        closeDrawer();
+        button.focus();
+      }
+    });
+    // Following a link of the tree closes the drawer (the expand arrows do not).
+    document.getElementById('nav-tree')?.addEventListener('click', event => {
+      if (mobile.matches && event.target.closest('.label a')) closeDrawer();
+    });
+    mobile.addEventListener('change', closeDrawer);
+    update();
+  }
 
-    <div class="vp-center">
-            <div id="MSearchBox" class="MSearchBoxInactive">
-        <span class="left">
-          <span id="MSearchSelect" class="search-icon" onmouseover="return searchBox.OnSearchSelectShow()" onmouseout="return searchBox.OnSearchSelectHide()" tabindex="0"><span class="search-icon-dropdown"></span></span>
-          <input type="text" id="MSearchField" value="" placeholder="Search" accesskey="S" onfocus="searchBox.OnSearchFieldFocus(true)" onblur="searchBox.OnSearchFieldFocus(false)" onkeyup="searchBox.OnSearchFieldChange(event)">
-          </span><span class="right">
-            <a id="MSearchClose" href="javascript:searchBox.CloseResultsWindow()" style="display: none;"><div id="MSearchCloseImg" class="close-icon"></div></a>
-          </span>
-        </div>
-    </div>
+  /* ---------- tree data (navtreedata.js and the files it loads) ---------- */
 
-    <nav class="vp-nav" id="vp-nav"></nav>
-
-    <button
-      id="vp-nav-toggle"
-      class="vp-icon-button"
-      type="button"
-      aria-label="Open navigation"
-      aria-expanded="false"
-      aria-controls="vp-nav-menu"
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="5" cy="12" r="1.8" fill="currentColor"/>
-          <circle cx="12" cy="12" r="1.8" fill="currentColor"/>
-          <circle cx="19" cy="12" r="1.8" fill="currentColor"/>
-      </svg>
-    </button>
-
-    <div id="vp-nav-menu" class="vp-nav-menu" hidden></div>
-
-    <div class="vp-right">
-    <doxygen-awesome-dark-mode-toggle title="Toggle Light/Dark Mode"><svg xmlns="http://www.w3.org/2000/svg" enable-background="new 0 0 24 24" height="24px" viewBox="0 0 24 24" width="24px" fill="#FE9700"><rect fill="none" height="24" width="24"></rect><path d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27 C17.45,17.19,14.93,19,12,19c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z" opacity=".3"></path><path d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27C17.45,17.19,14.93,19,12,19 c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z M12,3c-4.97,0-9,4.03-9,9s4.03,9,9,9s9-4.03,9-9c0-0.46-0.04-0.92-0.1-1.36 c-0.98,1.37-2.58,2.26-4.4,2.26c-2.98,0-5.4-2.42-5.4-5.4c0-1.81,0.89-3.42,2.26-4.4C12.92,3.04,12.46,3,12,3L12,3z"></path></svg></doxygen-awesome-dark-mode-toggle>
-      ${
-      githubUrl
-        ? `<a id="vp-github" class="vp-icon-button" href="${githubUrl}" target="_blank" rel="noopener">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path fill="currentColor"
-                d="M12 0C5.37 0 0 5.37 0 12a12 12 0 0 0 8.2 11.4c.6.1.82-.26.82-.58v-2.02c-3.34.72-4.04-1.6-4.04-1.6-.54-1.36-1.32-1.72-1.32-1.72-1.08-.74.08-.72.08-.72 1.2.08 1.84 1.24 1.84 1.24 1.06 1.82 2.78 1.3 3.46 1 .1-.78.42-1.3.76-1.6-2.66-.3-5.46-1.34-5.46-5.96 0-1.32.46-2.4 1.24-3.26-.12-.3-.54-1.52.12-3.18 0 0 1-.32 3.3 1.24a11.4 11.4 0 0 1 6 0C17.3 4.7 18.3 5 18.3 5c.66 1.66.24 2.88.12 3.18.78.86 1.24 1.94 1.24 3.26 0 4.64-2.8 5.66-5.48 5.96.44.38.82 1.12.82 2.26v3.36c0 .32.22.7.82.58A12 12 0 0 0 24 12c0-6.63-5.37-12-12-12z"/>
-            </svg>
-          </a>`
-        : ""
+  function config() {
+    try {
+      return JSON.parse(document.getElementById('doxygen-config')?.textContent || '{}');
+    } catch {
+      return {};
     }
-      <button id="vp-toggle-sidebar" class="vp-icon-button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="nav-tree">
-        <svg viewBox="0 0 24 24">
-            <path fill="currentColor"
-                d="M5 7h14v2H5zm0 5h14v2H5zm0 5h14v2H5z"/>
-        </svg>
-      </button>
-    </div>
-  `;
+  }
 
-  document.body.prepend(header);
+  // The children of a node are either an array or the name of a script that defines
+  // them (same naming rule as getData in navtree.js).
+  function loadChildren(children, relPath) {
+    if (typeof children !== 'string') return Promise.resolve(children);
+    const name = children.substring(children.lastIndexOf('/') + 1).replace(/-/g, '_');
+    const variable = /^[0-9]/.test(name) ? '_' + name : name;
+    if (window[variable]) return Promise.resolve(window[variable]);
+    return new Promise(resolve => {
+      const script = document.createElement('script');
+      script.src = relPath + children + '.js';
+      script.onload = () => resolve(window[variable]);
+      script.onerror = () => resolve(null);
+      document.head.appendChild(script);
+    });
+  }
 
-  buildTopNavigation(navTree);
-  setupTopNavigationMenu();
-  setupSidebarToggle();
-  injectResizeHandle();
-  restoreSidebarWidth();
-  initSidebarResize();
-}
+  const pageOf = href => (href || '').split('#')[0];
 
-function buildTopNavigation(navTree) {
-  const nav = document.getElementById("vp-nav");
-  if (!nav) return;
+  function currentPage() {
+    return decodeURIComponent(location.pathname.split('/').pop()) || 'index.html';
+  }
 
-  const seen = new Set();
+  // Pages in reading order (depth first, each page once), up to the one after the
+  // current page. Also returns which first-level section the current page is in.
+  async function readingOrder(relPath) {
+    const pages = [];
+    const seen = new Set();
+    const current = currentPage();
+    let index = -1;
+    let section = -1;
 
-  // STEP 1: get all SECOND-LEVEL containers
-  const level2Lists = navTree.querySelectorAll("#nav-tree-contents > ul > li > ul.children_ul");
+    async function walk(nodes, top) {
+      for (let i = 0; i < nodes.length; i++) {
+        if (index >= 0 && pages.length > index + 1) return;
+        const [title, href, children] = nodes[i];
+        const sectionIndex = top < 0 ? -1 : top;
+        const page = pageOf(href);
+        if (page && !seen.has(page)) {
+          seen.add(page);
+          pages.push({ title, href: relPath + page });
+          if (page === current) {
+            index = pages.length - 1;
+            section = sectionIndex;
+          }
+        }
+        const kids = await loadChildren(children, relPath);
+        if (Array.isArray(kids)) await walk(kids, top);
+      }
+    }
 
-  level2Lists.forEach(ul => {
-    const items = ul.querySelectorAll(":scope > li > .item");
+    const tree = window.NAVTREE?.[0];
+    if (!tree) return { pages, index, section };
+    const mainPage = pageOf(tree[1]);
+    seen.add(mainPage);
+    pages.push({ title: tree[0], href: relPath + mainPage });
+    if (mainPage === current) index = 0;
 
-    items.forEach(item => {
-      const labelLink = item.querySelector(".label a");
-      if (!labelLink) return;
+    const sections = Array.isArray(tree[2]) ? tree[2] : [];
+    for (let s = 0; s < sections.length; s++) {
+      if (index >= 0 && pages.length > index + 1) break;
+      await walk([sections[s]], s);
+    }
+    return { pages, index, section };
+  }
 
-      const href = labelLink.getAttribute("href");
-      const text = labelLink.innerText.trim();
+  /* ---------- header links ---------- */
 
-      if (!href || !text) return;
+  function buildHeaderNav(relPath) {
+    const nav = document.getElementById('header-nav');
+    const sections = window.NAVTREE?.[0]?.[2];
+    if (!nav || !Array.isArray(sections)) return [];
+    return sections.map(([title, href]) => {
+      const link = document.createElement('a');
+      link.href = relPath + href;
+      link.textContent = title;
+      nav.appendChild(link);
+      return link;
+    });
+  }
 
-      const key = href;
-      if (seen.has(key)) return;
-      seen.add(key);
+  /* ---------- previous / next ---------- */
 
-      const a = document.createElement("a");
-      a.href = href;
-      a.textContent = text;
+  function pagerLink(page, rel, label) {
+    const link = document.createElement('a');
+    link.className = 'pager-link ' + rel;
+    link.href = page.href;
+    link.rel = rel;
+    const caption = document.createElement('span');
+    caption.className = 'pager-label';
+    caption.textContent = label;
+    const title = document.createElement('span');
+    title.className = 'pager-title';
+    title.textContent = page.title;
+    link.append(caption, title);
+    return link;
+  }
 
-      nav.appendChild(a);
+  function buildPager({ pages, index }) {
+    if (index < 0) return;
+    const prev = pages[index - 1];
+    const next = pages[index + 1];
+    if (!prev && !next) return;
+    const pager = document.createElement('nav');
+    pager.className = 'pager';
+    pager.setAttribute('aria-label', 'Previous and next page');
+    if (prev) pager.appendChild(pagerLink(prev, 'prev', 'Previous'));
+    if (next) pager.appendChild(pagerLink(next, 'next', 'Next'));
+    const host = document.querySelector('#doc-content div.contents') || document.getElementById('doc-content');
+    host?.appendChild(pager);
+  }
+
+  /* ---------- search results under the search box ---------- */
+
+  function trackSearchBox() {
+    const box = document.getElementById('MSearchBox');
+    if (!box) return;
+    const place = () => {
+      const r = box.getBoundingClientRect();
+      root.style.setProperty('--search-left', Math.round(r.left) + 'px');
+      root.style.setProperty('--search-width', Math.round(r.width) + 'px');
+    };
+    place();
+    window.addEventListener('resize', place);
+    document.getElementById('MSearchField')?.addEventListener('focus', place);
+  }
+
+  /* ---------- dark mode toggle ---------- */
+
+  function initDarkModeToggle() {
+    const toggle = document.querySelector('doxygen-awesome-dark-mode-toggle');
+    if (!toggle?.updateIcon) return;
+    const refresh = () => toggle.updateIcon();
+    refresh();
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refresh);
+    document.addEventListener('visibilitychange', refresh);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const relPath = config().relPath || '';
+    initSidebar();
+    initDarkModeToggle();
+    trackSearchBox();
+    const links = buildHeaderNav(relPath);
+    readingOrder(relPath).then(order => {
+      buildPager(order);
+      links[order.section]?.setAttribute('aria-current', 'page');
     });
   });
-}
-
-function extractLabel(item) {
-  const label = item.querySelector(".label");
-
-  if (label) {
-    return label.innerText.trim();
-  }
-
-  const link = item.querySelector("a");
-  if (link?.innerText?.trim()) {
-    return link.innerText.trim();
-  }
-
-  return item.textContent.trim();
-}
-
-function getNodeDepth(li) {
-  let depth = 0;
-  let parent = li;
-
-  while (parent) {
-    if (parent.id === "nav-tree") break;
-
-    if (parent.classList?.contains("children_ul")) {
-      depth++;
-    }
-
-    parent = parent.parentElement;
-  }
-
-  return depth;
-}
-
-function setupSidebarToggle() {
-  const btn = document.getElementById("vp-toggle-sidebar");
-  const navTree = document.getElementById("nav-tree");
-
-  if (!btn || !navTree) return;
-
-  const mobile = window.matchMedia("(max-width: 768px)");
-
-  function updateButton() {
-    const collapsed =
-      document.body.classList.contains("vp-sidebar-collapsed");
-
-    btn.setAttribute("aria-expanded", String(!collapsed));
-  }
-
-  function applyInitialState() {
-    if (mobile.matches) {
-      document.body.classList.add("vp-sidebar-collapsed");
-    } else if (localStorage.getItem("vp-sidebar-collapsed") === "true") {
-      document.body.classList.add("vp-sidebar-collapsed");
-    } else {
-      document.body.classList.remove("vp-sidebar-collapsed");
-    }
-
-    updateButton();
-  }
-
-  btn.addEventListener("click", () => {
-    const collapsed =
-      document.body.classList.toggle("vp-sidebar-collapsed");
-
-    if (!mobile.matches) {
-      localStorage.setItem("vp-sidebar-collapsed", collapsed);
-    }
-
-    updateButton();
-  });
-
-  mobile.addEventListener("change", applyInitialState);
-
-  applyInitialState();
-}
-
-function setupTopNavigationMenu() {
-  const nav = document.getElementById("vp-nav");
-  const menu = document.getElementById("vp-nav-menu");
-  const button = document.getElementById("vp-nav-toggle");
-
-  if (!nav || !menu || !button) return;
-
-  /*
-   * Copy the generated navigation links into the dropdown.
-   */
-  menu.innerHTML = "";
-
-  nav.querySelectorAll("a").forEach(link => {
-    const item = document.createElement("a");
-
-    item.href = link.href;
-    item.textContent = link.textContent;
-    item.className = "vp-nav-menu-item";
-
-    menu.appendChild(item);
-  });
-
-  function closeMenu() {
-    menu.hidden = true;
-    button.setAttribute("aria-expanded", "false");
-  }
-
-  function toggleMenu() {
-    const open = !menu.hidden;
-
-    menu.hidden = open;
-    button.setAttribute("aria-expanded", String(!open));
-  }
-
-  button.addEventListener("click", event => {
-    event.stopPropagation();
-    toggleMenu();
-  });
-
-  /*
-   * Close when clicking elsewhere.
-   */
-  document.addEventListener("click", event => {
-    if (
-      !menu.contains(event.target) &&
-      !button.contains(event.target)
-    ) {
-      closeMenu();
-    }
-  });
-
-  /*
-   * Close with Escape.
-   */
-  document.addEventListener("keydown", event => {
-    if (event.key === "Escape") {
-      closeMenu();
-      button.focus();
-    }
-  });
-
-  /*
-   * If the viewport becomes wide enough for the normal nav,
-   * make sure the dropdown is closed.
-   */
-  const media = window.matchMedia("(min-width: 1101px)");
-
-  function handleViewportChange() {
-    if (media.matches) {
-      closeMenu();
-    }
-  }
-
-  media.addEventListener("change", handleViewportChange);
-}
-
-function injectResizeHandle() {
-  const navTree = document.getElementById("nav-tree");
-  if (!navTree) return;
-
-  if (document.getElementById("vp-resizer")) return;
-
-  const handle = document.createElement("div");
-  handle.id = "vp-resizer";
-
-  navTree.appendChild(handle);
-}
-
-function initSidebarResize() {
-  const handle = document.getElementById("vp-resizer");
-  const navTree = document.getElementById("nav-tree");
-
-  if (!handle || !navTree) return;
-
-  let isDragging = false;
-
-  handle.addEventListener("mousedown", (e) => {
-    isDragging = true;
-    e.preventDefault();
-
-    document.body.classList.add("vp-resizing");
-  });
-
-  document.addEventListener("mousemove", (e) => {
-    if (!isDragging) return;
-
-    const rect = navTree.getBoundingClientRect();
-
-    let newWidth = e.clientX - rect.left;
-
-    const min = 180;
-    const max = 600;
-
-    if (newWidth < min) newWidth = min;
-    if (newWidth > max) newWidth = max;
-
-    document.documentElement.style.setProperty(
-      "--side-nav-fixed-width",
-      newWidth + "px"
-    );
-
-    localStorage.setItem("vp-sidebar-width", newWidth);
-  });
-
-  document.addEventListener("mouseup", () => {
-    if (!isDragging) return;
-
-    isDragging = false;
-    document.body.classList.remove("vp-resizing");
-  });
-}
-
-function restoreSidebarWidth() {
-  const saved = localStorage.getItem("vp-sidebar-width");
-
-  if (saved) {
-    document.documentElement.style.setProperty(
-      "--side-nav-fixed-width",
-      saved + "px"
-    );
-  }
-}
+})();

@@ -114,12 +114,12 @@ contains
         temp = trim(adjustl(ctx%content(pos:)))
 
         if (len_trim(temp) == 0) then
-            call printf(render(diagnostic_report(LEVEL_WARNING, &
+            call report(diagnostic_report(LEVEL_WARNING, &
                     message='Syntax error', &
                     label=label_type('#line directive with no arguments', index(token, lowercase(ctx%content)) + len(token) + 1, 1)&
                     , &
                     source=ctx%path), &
-                    trim(ctx%content), ctx%line))
+                    trim(ctx%content), ctx%line, counts=ctx%counts)
             return
         end if
 
@@ -137,12 +137,12 @@ contains
         ! Parse line number
         read(num_str, *, iostat=iostat) new_line
         if (iostat /= 0 .or. new_line < 1) then
-            call printf(render(diagnostic_report(LEVEL_WARNING, &
+            call report(diagnostic_report(LEVEL_WARNING, &
                     message='Syntax error', &
                     label=label_type('Invalid line number in #line directive', index(token, lowercase(ctx%content)) + len(token) + &
                     1, len(num_str)), &
                     source=ctx%path), &
-                    trim(ctx%content), ctx%line))
+                    trim(ctx%content), ctx%line, counts=ctx%counts)
             return
         end if
 
@@ -154,12 +154,12 @@ contains
             if (fname(1:1) == '"' .and. len(fname) > 1) then
                 closing = index(fname(2:), '"')
                 if (closing == 0) then
-                    call printf(render(diagnostic_report(LEVEL_ERROR, &
+                    call report(diagnostic_report(LEVEL_ERROR, &
                         message='Malformed #line directive', &
                         label=label_type('Missing closing quotation mark', &
                         index(ctx%content,'"'),1), &
                         source=trim(ctx%path)), &
-                        ctx%content, ctx%line))
+                        ctx%content, ctx%line, counts=ctx%counts)
                 end if
                 fname = fname(2:closing)
             end if

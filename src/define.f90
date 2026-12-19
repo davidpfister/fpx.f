@@ -165,7 +165,7 @@ contains
         if (paren_start > 0) then
             name = trim(temp(:paren_start - 1))
 
-            if (global%undef .contains. name) return
+            if (is_protected(name)) return
             paren_end = 0; level = 0
             do i = paren_start, len_trim(temp)
                 select case (temp(i:i))
@@ -180,11 +180,11 @@ contains
                 end select
             end do
             if (paren_end == 0) then
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='Syntax error', &
                         label=label_type('Missing closing parenthesis in macro definition', len_trim(ctx%content) + 1, 1), &
                         source=ctx%path), &
-                        trim(ctx%content), ctx%line))
+                        trim(ctx%content), ctx%line, counts=ctx%counts)
                 return
             end if
             val = trim(adjustl(temp(paren_end + 1:)))
@@ -202,11 +202,11 @@ contains
             if (.not. allocated(macros)) allocate(macros(0))
 
             if (name == 'defined') then
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='Reserved macro name', &
                         label=label_type('"defined" cannot be used as a macro name', paren_start + 1, len(name)), &
                         source=ctx%path), &
-                        trim(ctx%content), ctx%line))
+                        trim(ctx%content), ctx%line, counts=ctx%counts)
             end if
 
             if (.not. is_defined(name, macros, imacro)) then
@@ -271,7 +271,7 @@ contains
                 val = ''
             end if
 
-            if (global%undef .contains. name) return
+            if (is_protected(name)) return
             if (.not. allocated(macros)) allocate(macros(0))
             if (.not. is_defined(name, macros, imacro)) then
                 call add(macros, name, val)
@@ -305,7 +305,7 @@ contains
         integer :: i, n
 
         n = size_of(macros)
-        name = directive_name(ctx, token)
+        call directive_name_to(name, ctx, token)
         do i = 1, n
             if (macros(i) == name) then
                 call remove(macros, i)

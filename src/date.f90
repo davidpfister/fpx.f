@@ -152,6 +152,7 @@ module fpx_date
         integer(i2), public  :: millisecond  !< Millisecond
     contains
         procedure, pass(this), public :: to_string => datetime_to_string
+        procedure, pass(this), public :: format => datetime_format
         procedure, pass(this), public :: parse => datetime_parse
     end type
 
@@ -404,6 +405,21 @@ contains
         class(datetime), intent(in)          :: this
         character(*), intent(in), optional  :: fmt
         character(:), allocatable           :: res
+
+        call datetime_format(this, res, fmt)
+    end function
+
+    !> Same as @ref datetime_to_string, with the text returned in `res`.
+    !!
+    !! The library calls this form: gfortran keeps the length of a
+    !! deferred-length function result in a static variable of the caller,
+    !! which threads running at the same time would share (GCC PR 113797).
+    !!
+    !! @ingroup group_date
+    subroutine datetime_format(this, res, fmt)
+        class(datetime), intent(in)             :: this
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in), optional      :: fmt
         !private
         character   :: sep, dash
         character(:), allocatable :: dftfmt, tmp, tmp2
@@ -577,5 +593,5 @@ contains
                     this%second
         end select
         res = trim(res)
-    end function
+    end subroutine
 end module

@@ -106,7 +106,8 @@ module fpx_logging
 
     public :: render, &
             printf, &
-            reset_diagnostics, &
+            report, &
+            diagnostic_counts, &
             diagnostic_report, &
             label_type, &
             LEVEL_ERROR, &
@@ -118,8 +119,8 @@ module fpx_logging
     !> @brief Master switch for diagnostic output
     !! Default value is `.true.`: errors and warnings are written to
     !! @ref diagnostic_unit. Set to `.false.` to silence them (quiet mode).
-    !! Diagnostics are still counted in @ref error_count and
-    !! @ref warning_count when silenced. Safe to modify at any time; the
+    !! Diagnostics are still counted (see @ref diagnostic_counts) when
+    !! silenced. Safe to modify at any time; the
     !! change takes effect immediately for all subsequent operations.
     !! @ingroup group_logging
     logical, public :: verbose = .true.
@@ -130,15 +131,16 @@ module fpx_logging
     !! @ingroup group_logging
     integer, public :: diagnostic_unit = error_unit
 
-    !> @brief Number of error diagnostics reported since the last
-    !! @ref reset_diagnostics (done at the start of every preprocessing run).
+    !> @brief Numbers of error and warning diagnostics reported by a run.
+    !!
+    !! Each preprocessing run has its own counts (there is no global
+    !! counter), so that several files can be preprocessed in parallel.
+    !! @ref report adds to them.
     !! @ingroup group_logging
-    integer, public, protected :: error_count = 0
-
-    !> @brief Number of warning diagnostics reported since the last
-    !! @ref reset_diagnostics (done at the start of every preprocessing run).
-    !! @ingroup group_logging
-    integer, public, protected :: warning_count = 0
+    type :: diagnostic_counts
+        integer :: errors = 0    !< Number of errors
+        integer :: warnings = 0  !< Number of warnings
+    end type
 
     !> @brief Switch for controling the ANSI color output
     !! Default value is `.true.` (color mode on).
@@ -377,33 +379,64 @@ module fpx_logging
 
 contains
 
-    !> Colorize and stylize strings, DEFAULT kind.
-    !! @param[in] string Input string.
-    !! @param[in] foreground Foreground color definition.
-    !! @param[in] background Background color definition.
-    !! @param[in] style Style definition.
-    pure function colorize(string, foreground, background, style) result(res)
-        character(*), intent(in)           :: string
-        character(*), intent(in), optional :: foreground
-        character(*), intent(in), optional :: background
-        character(*), intent(in), optional :: style
-        character(:), allocatable :: res
+    !> Length of the result of @ref colorize.
+    pure integer function colorized_len(string, foreground, style) result(res)
+        character(*), intent(in)    :: string
+        character(*), intent(in)    :: foreground
+        character(*), intent(in)    :: style
         !private
         integer :: i
 
-        res = string
+        res = len(string)
         if (nocolor) return
-        if (present(foreground)) then
+        if (len(foreground) > 0) then
             i = color_index(upper(foreground))
-            if (i > 0) res = CODE_START // trim(COLORS_FG(2, i)) // CODE_END // res // CODE_CLEAR
+            if (i > 0) res = res + len(CODE_START) + len_trim(COLORS_FG(2, i)) + len(CODE_END) + len(CODE_CLEAR)
         end if
-        if (present(background)) then
-            i = color_index(upper(background))
-            if (i > 0) res = CODE_START // trim(COLORS_BG(2, i)) // CODE_END // res // CODE_CLEAR
-        end if
-        if (present(style)) then
+        if (len(style) > 0) then
             i = style_index(upper(style))
-            if (i > 0) res = CODE_START // trim(STYLES(2, i)) // CODE_END // res // CODE_CLEAR
+            if (i > 0) res = res + len(CODE_START) + len_trim(STYLES(2, i)) + len(CODE_END) + len(CODE_CLEAR)
+        end if
+    end function
+
+    !> Colorize and stylize strings, DEFAULT kind.
+    !!
+    !! The length of the result is given by a specification expression
+    !! (@ref colorized_len) and not deferred: gfortran keeps the length of a
+    !! deferred-length function result in a static variable of the caller,
+    !! which threads would share (GCC PR 113797).
+    !! @param[in] string Input string.
+    !! @param[in] foreground Foreground color definition, or `''` for none.
+    !! @param[in] style Style definition, or `''` for none.
+    pure function colorize(string, foreground, style) result(res)
+        character(*), intent(in)    :: string
+        character(*), intent(in)    :: foreground
+        character(*), intent(in)    :: style
+        character(colorized_len(string, foreground, style)) :: res
+        !private
+        integer :: i, m, n
+
+        n = len(string)
+        res(:n) = string
+        if (nocolor) return
+        if (len(foreground) > 0) then
+            i = color_index(upper(foreground))
+            if (i > 0) then
+                m = len(CODE_START) + len_trim(COLORS_FG(2, i)) + len(CODE_END)
+                res(m + 1:m + n) = res(:n)
+                res(:m) = CODE_START // trim(COLORS_FG(2, i)) // CODE_END
+                res(m + n + 1:m + n + len(CODE_CLEAR)) = CODE_CLEAR
+                n = m + n + len(CODE_CLEAR)
+            end if
+        end if
+        if (len(style) > 0) then
+            i = style_index(upper(style))
+            if (i > 0) then
+                m = len(CODE_START) + len_trim(STYLES(2, i)) + len(CODE_END)
+                res(m + 1:m + n) = res(:n)
+                res(:m) = CODE_START // trim(STYLES(2, i)) // CODE_END
+                res(m + n + 1:m + n + len(CODE_CLEAR)) = CODE_CLEAR
+            end if
         end if
     end function
 
@@ -505,15 +538,6 @@ contains
         integer :: i
 
         that%level = level
-        ! Every diagnostic built by fpx is emitted right away
-        ! (printf(render(diagnostic_report(...)))), so counting here counts
-        ! the diagnostics reported during the current run.
-        select case (level)
-        case (LEVEL_ERROR)
-            error_count = error_count + 1
-        case (LEVEL_WARNING)
-            warning_count = warning_count + 1
-        end select
         if (present(message)) that%message = message
         ! Names often come from fixed-length variables: drop their padding.
         if (present(source)) that%source = trim(source)
@@ -566,45 +590,54 @@ contains
         end do
     end function
 
-    pure recursive function render_diagnostic(diag, input, linemum) result(res)
+    !> Render a diagnostic and its sub-diagnostics (see @ref render).
+    !! @note The rendering is done by subroutines that return the text in an
+    !! allocatable argument. Inside the library, functions with a
+    !! deferred-length character result are not called: gfortran keeps the
+    !! length of such a result in a static variable of the caller, which
+    !! threads would share (GCC PR 113797).
+    pure function render_diagnostic(diag, input, linemum) result(res)
         type(diagnostic_report), intent(in)     :: diag
         character(*), intent(in)                :: input
         integer, intent(in), optional           :: linemum
         character(:), allocatable :: res
+
+        call render_diagnostic_to(res, diag, input, linemum)
+    end function
+
+    !> @private
+    pure recursive subroutine render_diagnostic_to(res, diag, input, linemum)
+        character(:), allocatable, intent(out)  :: res
+        type(diagnostic_report), intent(in)     :: diag
+        character(*), intent(in)                :: input
+        integer, intent(in), optional           :: linemum
         !private
+        character(:), allocatable :: part
         integer :: i
 
-        res = render_message(diag%level, diag%message)
+        call render_message_to(res, diag%level, diag%message)
 
         if (allocated(diag%label)) then
-            res = res // NL // render_text_with_labels(input, diag%label, source=diag%source, linemum=linemum)
+            call render_text_with_labels_to(part, input, diag%label, source=diag%source, linemum=linemum)
         else
-            res = res // NL // render_text_with_labels(input, [label_type('', 1, len_trim(input))], source=diag%source, linemum=&
-                    linemum)
+            call render_text_with_labels_to(part, input, [label_type('', 1, len_trim(input))], source=diag%source, &
+                    linemum=linemum)
         end if
+        res = res // NL // part
 
         if (allocated(diag%sub)) then
             do i = 1, size(diag%sub)
-                res = res // NL // render_diagnostic(diag%sub(i), input, linemum)
+                call render_diagnostic_to(part, diag%sub(i), input, linemum)
+                res = res // NL // part
             end do
         end if
-    end function
+    end subroutine
 
-    pure function render_message(level, message) result(res)
-        integer, intent(in) :: level
-        character(*), intent(in), optional :: message
-        character(:), allocatable :: res
-
-        if (present(message)) then
-            res = level_name(level) // colorize(': ' // message, style='bold_on')
-        else
-            res = level_name(level)
-        end if
-    end function
-
-    pure function level_name(level) result(res)
-        integer, intent(in) :: level
-        character(:), allocatable :: res
+    !> @private
+    pure subroutine render_message_to(res, level, message)
+        character(:), allocatable, intent(out)  :: res
+        integer, intent(in)                     :: level
+        character(*), intent(in), optional      :: message
         !private
         character(:), allocatable :: name, fg
 
@@ -623,42 +656,59 @@ contains
             name='unknown'; fg='blue'
         end select
 
-        res = colorize(name, foreground=fg, style='bold_on')
-    end function
+        if (present(message)) then
+            res = colorize(name, fg, 'bold_on') // colorize(': ' // message, '', 'bold_on')
+        else
+            res = colorize(name, fg, 'bold_on')
+        end if
+    end subroutine
 
-    pure function render_source(source, offset) result(res)
-        character(*), intent(in)    :: source
-        integer, intent(in)         :: offset
-        character(:), allocatable :: res
+    !> @private
+    pure subroutine render_source_to(res, source, offset)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: source
+        integer, intent(in)                     :: offset
 
-        res = repeat(' ', offset) // colorize('-->', foreground='blue') // ' ' // source
-    end function
+        res = repeat(' ', offset) // colorize('-->', 'blue', '') // ' ' // source
+    end subroutine
 
     pure function render_text(input, source, linenum) result(res)
         character(*), intent(in)            :: input
         character(*), intent(in), optional  :: source
         integer, intent(in), optional       :: linenum
         character(:), allocatable :: res
+
+        call render_text_to(res, input, source, linenum)
+    end function
+
+    !> @private
+    pure subroutine render_text_to(res, input, source, linenum)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: input
+        character(*), intent(in), optional      :: source
+        integer, intent(in), optional           :: linenum
         !private
         integer :: i, offset, iline
         type(line_token), allocatable :: token(:)
+        character(:), allocatable :: part
 
         iline = 1; if (present(linenum)) iline = linenum
         token = line_tokens(input)
         offset = integer_width(iline)
 
         if (present(source)) then
-            res = render_source(source, offset) // NL // &
-                    repeat(' ', offset + 1) // colorize('|', foreground='blue')
+            call render_source_to(part, source, offset)
+            res = part // NL // repeat(' ', offset + 1) // colorize('|', 'blue', '')
         else
-            res = repeat(' ', offset + 1) // colorize('|', foreground='blue')
+            res = repeat(' ', offset + 1) // colorize('|', 'blue', '')
         end if
 
         do i = 1, size(token)
-            res = res // NL // render_line(input(token(i)%first:token(i)%finish), to_string(iline + i - 1, offset))
+            call render_line_to(part, input(token(i)%first:token(i)%finish), to_string(iline + i - 1, offset))
+            res = res // NL // part
         end do
-        res = res // NL // repeat(' ', offset + 1) // colorize('|', foreground='blue')
-    end function
+        res = res // NL // repeat(' ', offset + 1) // colorize('|', 'blue', '')
+    end subroutine
 
     pure function render_text_with_label(input, label, source, linenum) result(res)
         character(*), intent(in)            :: input
@@ -667,7 +717,7 @@ contains
         integer, intent(in), optional       :: linenum
         character(:), allocatable :: res
 
-        res = render_text_with_labels(input, [label], source, linenum)
+        call render_text_with_labels_to(res, input, [label], source, linenum)
     end function
 
     pure function render_text_with_labels(input, labels, source, linemum) result(res)
@@ -676,10 +726,22 @@ contains
         character(*), intent(in), optional  :: source
         integer, intent(in), optional       :: linemum
         character(:), allocatable :: res
+
+        call render_text_with_labels_to(res, input, labels, source, linemum)
+    end function
+
+    !> @private
+    pure subroutine render_text_with_labels_to(res, input, labels, source, linemum)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: input
+        type(label_type), intent(in)            :: labels(:)
+        character(*), intent(in), optional      :: source
+        integer, intent(in), optional           :: linemum
         !private
         integer :: i, j, offset, first, finish, iline
         type(line_token), allocatable :: token(:)
         logical, allocatable :: display(:)
+        character(:), allocatable :: part
 
         token = line_tokens(input)
         first = max(1, minval(labels%line) - 1)
@@ -697,12 +759,13 @@ contains
 
         if (present(source)) then
             ! Line in the file: the snippet starts at line iline.
-            res = render_source(source, offset) // ':' // &
-                    to_string(iline + labels(i)%line - 1) // ':' // &
-                    to_string(labels(i)%first) // '-' // to_string(labels(i)%finish) // NL // &
-                    repeat(' ', offset + 1) // colorize('|', foreground='blue')
+            call render_source_to(part, source, offset)
+            res = part // ':' // &
+                    to_string(iline + labels(i)%line - 1, 0) // ':' // &
+                    to_string(labels(i)%first, 0) // '-' // to_string(labels(i)%finish, 0) // NL // &
+                    repeat(' ', offset + 1) // colorize('|', 'blue', '')
         else
-            res = repeat(' ', offset + 1) // colorize('|', foreground='blue')
+            res = repeat(' ', offset + 1) // colorize('|', 'blue', '')
         end if
 
         allocate(display(first:finish), source=.false.)
@@ -715,34 +778,34 @@ contains
                 if (i > first) then
                     if (display(i - 1)) then
                         res = res // NL //&
-                                repeat(' ', offset + 1) // colorize(':', foreground='blue')
+                                repeat(' ', offset + 1) // colorize(':', 'blue', '')
                     end if
                 end if
                 cycle
             end if
 
-            res = res // NL //&
-                    & render_line(input(token(i)%first:token(i)%finish), &
-                    &             to_string(iline + i - 1, offset))
+            call render_line_to(part, input(token(i)%first:token(i)%finish), to_string(iline + i - 1, offset))
+            res = res // NL // part
             if (any(i == labels%line)) then
                 do j = 1, size(labels)
                     if (labels(j)%line /= i) cycle
+                    call render_label_to(part, labels(j))
                     res = res // NL //&
-                            & repeat(' ', offset + 1) // colorize('|', foreground='blue') // &
-                            & render_label(labels(j))
+                            & repeat(' ', offset + 1) // colorize('|', 'blue', '') // part
                 end do
             end if
         end do
-        res = res // NL // repeat(' ', offset + 1) // colorize('|', foreground='blue')
-    end function
+        res = res // NL // repeat(' ', offset + 1) // colorize('|', 'blue', '')
+    end subroutine
 
-    pure function render_label(label) result(res)
-        type(label_type), intent(in) :: label
-        character(:), allocatable :: res
+    !> @private
+    pure subroutine render_label_to(res, label)
+        character(:), allocatable, intent(out)  :: res
+        type(label_type), intent(in)            :: label
         !private
         integer :: width
         character(1) :: marker
-        character(:), allocatable :: this_color, fg
+        character(:), allocatable :: fg
 
         marker = merge('^', '-', label%primary)
         width = label%finish - label%first
@@ -759,25 +822,26 @@ contains
             case (LEVEL_INFO)
                 fg = 'magenta'
             end select
-            res = repeat(' ', label%first) // colorize(repeat(marker, width), foreground=fg)
+            res = repeat(' ', label%first) // colorize(repeat(marker, width), fg, '')
             if (allocated(label%text)) then
-                res = res // ' ' // colorize(label%text, foreground=fg)
+                res = res // ' ' // colorize(label%text, fg, '')
             end if
         else
             res = repeat(' ', label%first) // repeat(marker, width)
             if (allocated(label%text)) then
-                res = res // ' ' // colorize(label%text, foreground='blue')
+                res = res // ' ' // colorize(label%text, 'blue', '')
             end if
         end if
-    end function
+    end subroutine
 
-    pure function render_line(input, line) result(res)
-        character(*), intent(in)    :: input
-        character(*), intent(in)    :: line
-        character(:), allocatable :: res
+    !> @private
+    pure subroutine render_line_to(res, input, line)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: input
+        character(*), intent(in)                :: line
 
-        res = line // ' ' // colorize('|', foreground='blue') // ' ' // input
-    end function
+        res = line // ' ' // colorize('|', 'blue', '') // ' ' // input
+    end subroutine
 
     pure integer function integer_width(input) result(res)
         integer, value :: input
@@ -790,41 +854,24 @@ contains
 
     end function
 
-    !> Represent an integer as character sequence.
+    !> Number of characters of an integer written with `I0`.
+    pure integer function digit_count(val) result(res)
+        integer, intent(in) :: val
+
+        res = max(integer_width(val), 1)
+        if (val < 0) res = res + 1
+    end function
+
+    !> Represent an integer as character sequence, right-aligned on
+    !! `width` characters (no padding for `width = 0`).
+    !! The length of the result is not deferred (see @ref colorize).
     pure function to_string(val, width) result(res)
         integer, intent(in)             :: val
-        integer, intent(in), optional   :: width
-        character(:), allocatable :: res
-        !private
-        integer, parameter :: buffer_len = range(val) + 2
-        character(buffer_len) :: buffer
-        integer :: n, pos
-        character(1), parameter :: numbers(0:9) = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+        integer, intent(in)             :: width
+        character(max(width, digit_count(val))) :: res
 
-        if (val == 0) then
-            res = numbers(0)
-            return
-        end if
-
-        n = abs(val)
-        buffer = ''
-
-        pos = buffer_len + 1
-        do while (n > 0)
-            pos = pos - 1
-            buffer(pos:pos) = numbers(mod(n, 10))
-            n = n / 10
-        end do
-        if (val < 0) then
-            pos = pos - 1
-            buffer(pos:pos) = '-'
-        end if
-
-        if (present(width)) then
-            res = repeat(' ', max(width - (buffer_len + 1 - pos), 0)) // buffer(pos:)
-        else
-            res = buffer(pos:)
-        end if
+        write(res, '(I0)') val
+        res = adjustr(res)
     end function
 
     !> Print a diagnostic message unless output is silenced.
@@ -851,14 +898,32 @@ contains
         end if
     end subroutine
 
-    !> Reset the diagnostic counters @ref error_count and @ref warning_count.
+    !> Emit a diagnostic (see @ref printf and @ref render) and count it.
     !!
-    !! Called at the start of every preprocessing run; call it yourself when
-    !! building and emitting diagnostics outside of `preprocess`.
+    !! @param[in]    diag    Diagnostic to emit
+    !! @param[in]    input   Source text the labels of the diagnostic refer to
+    !! @param[in]    linenum (optional) Line number of `input`
+    !! @param[inout] counts  (optional) Counts of the run, updated for errors
+    !!                       and warnings (also in quiet mode)
     !! @ingroup group_logging
-    subroutine reset_diagnostics()
-        error_count = 0
-        warning_count = 0
+    subroutine report(diag, input, linenum, counts)
+        type(diagnostic_report), intent(in)             :: diag
+        character(*), intent(in)                        :: input
+        integer, intent(in), optional                   :: linenum
+        type(diagnostic_counts), intent(inout), optional :: counts
+        !private
+        character(:), allocatable :: text
+
+        if (present(counts)) then
+            select case (diag%level)
+            case (LEVEL_ERROR)
+                counts%errors = counts%errors + 1
+            case (LEVEL_WARNING)
+                counts%warnings = counts%warnings + 1
+            end select
+        end if
+        call render_diagnostic_to(text, diag, input, linenum)
+        call printf(text)
     end subroutine
 
 end module

@@ -23,6 +23,7 @@ module fpx_process_posix
     implicit none; private
 
     public :: get_process_name_posix, &
+            process_name_posix, &
             get_parent_pid_posix
 
 contains
@@ -70,21 +71,32 @@ contains
         integer, intent(in) :: pid
         character(:), allocatable  :: name
 
-        name = process_name_proc(pid)
+        call process_name_posix(name, pid)
+    end function
+
+    !> Same as @ref get_process_name_posix, with the name returned in
+    !! `name` (a deferred-length function result is not thread-safe with
+    !! gfortran, see @ref fpx_compiler::get_compiler_to).
+    !! @ingroup group_process
+    subroutine process_name_posix(name, pid)
+        character(:), allocatable, intent(out) :: name
+        integer, intent(in) :: pid
+
+        call process_name_proc(name, pid)
 
         if (len(name) == 0) then
-            name = process_name_ps(pid)
+            call process_name_ps(name, pid)
         endif
-    end function
+    end subroutine
 
     !> Linux implementation using `/proc/<pid>/comm`
     !!
     !! Returns an empty string if `/proc` is unavailable.
     !!
     !! @ingroup group_process
-    function process_name_proc(pid) result(name)
+    subroutine process_name_proc(name, pid)
+        character(:), allocatable, intent(out) :: name
         integer, intent(in) :: pid
-        character(:), allocatable :: name
         !private
         character(64)  :: filename
         character(256) :: line
@@ -107,16 +119,16 @@ contains
         else
             name = trim(line)
         endif
-    end function
+    end subroutine
 
     !> Portable POSIX fallback using `ps`.
     !!
     !! Works on Linux, macOS, FreeBSD, OpenBSD and Solaris.
     !!
     !! @ingroup group_process
-    function process_name_ps(pid) result(name)
+    subroutine process_name_ps(name, pid)
+        character(:), allocatable, intent(out) :: name
         integer, intent(in) :: pid
-        character(:), allocatable :: name
         !private
         character(64)  :: command, tmpfile
         character(256) :: line
@@ -143,6 +155,6 @@ contains
         endif
 
         close(unit, status='delete')
-    end function
+    end subroutine
 
 end module

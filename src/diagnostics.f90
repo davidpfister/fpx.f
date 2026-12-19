@@ -88,7 +88,7 @@ contains
     !> Process a `#error` directive.
     !!
     !! Extracts the message following the directive keyword and reports it as
-    !! an error diagnostic (standard error, counted in `error_count`).
+    !! an error diagnostic (standard error, counted in the errors of the run).
     !! Preprocessing goes on, as in C: the library never stops the program
     !! that embeds it, and the caller decides what to do with the error.
     !!
@@ -111,10 +111,10 @@ contains
         integer :: pos
 
         pos = index(lowercase(ctx%content), token) + len(token)
-        call printf(render(diagnostic_report(LEVEL_ERROR, &
+        call report(diagnostic_report(LEVEL_ERROR, &
                 message=trim(adjustl(ctx%content(pos:))), &
                 source=trim(ctx%path)), &
-                ctx%content, ctx%line))
+                ctx%content, ctx%line, counts=ctx%counts)
     end subroutine
 
     !> Process a `#warning` directive.
@@ -143,9 +143,9 @@ contains
         pos = index(lowercase(ctx%content), token) + len(token)
         ! Reported as a diagnostic (standard error, counted, silenced by
         ! quiet mode) so that it never ends up in the preprocessed output.
-        call printf(render(diagnostic_report(LEVEL_WARNING, &
+        call report(diagnostic_report(LEVEL_WARNING, &
                 message=trim(adjustl(ctx%content(pos:))), &
                 source=trim(ctx%path)), &
-                ctx%content, ctx%line))
+                ctx%content, ctx%line, counts=ctx%counts)
     end subroutine
 end module

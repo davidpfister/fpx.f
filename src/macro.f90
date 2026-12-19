@@ -77,13 +77,14 @@ module fpx_macro
             size_of
 
     public :: expand_macros, &
+            expand_macros_to, &
             expand_all, &
+            expand_all_to, &
             update_builtin_macros, &
             is_defined, &
             check_macro_name, &
             directive_name, &
-            read_unit, &
-            preprocess_line
+            directive_name_to
 
     !> Representation of a preprocessor macro.
     !!
@@ -235,48 +236,6 @@ module fpx_macro
         module procedure  :: size_item
     end interface
 
-    !> Abstract interface to the top-level preprocessing routine.
-    !!
-    !! This callback allows modules such as the include handler to invoke
-    !! recursive preprocessing of additional source units without creating
-    !! circular module dependencies.
-    !!
-    !! Implementations are expected to preprocess the contents of the
-    !! input unit and emit the resulting output to the specified unit.
-    !!
-    !! @ingroup group_include
-    interface
-        recursive subroutine read_unit(iunit, ounit, macros, from_include)
-            import macro; implicit none
-            integer, intent(in)                     :: iunit
-            integer, intent(in)                     :: ounit
-            type(macro), allocatable, intent(inout) :: macros(:)
-            logical, intent(in)                     :: from_include
-        end subroutine
-    end interface
-
-    !> Abstract interface for line preprocessing callbacks.
-    !!
-    !! Implementations process a single source line after directive
-    !! handling and macro substitution.
-    !!
-    !! The callback mechanism is primarily used by nested constructs such
-    !! as `#for` expansion, allowing generated lines to re-enter the main
-    !! preprocessing pipeline.
-    !!
-    !! @ingroup group_macro
-    interface
-        recursive function preprocess_line(current_line, ounit, filepath, linenum, macros, stch) result(rst)
-            import macro; implicit none
-            character(*), intent(in)                :: current_line
-            integer, intent(in)                     :: ounit
-            character(*), intent(inout)             :: filepath
-            integer, intent(inout)                  :: linenum
-            type(macro), allocatable, intent(inout) :: macros(:)
-            logical, intent(out)                    :: stch
-            character(:), allocatable               :: rst
-        end function
-    end interface
 contains
 
     !> Construct a new macro object
@@ -346,9 +305,30 @@ contains
         logical, intent(in), optional           :: final
         character(:), allocatable :: expanded
 
-        call update_builtin_macros(macros, ctx, has_extra)
-        expanded = expand_macros(ctx%content, macros, stitch, implicit_conti, dollar_insert, ctx, final=final)
+        call expand_all_to(expanded, ctx, macros, stitch, has_extra, implicit_conti, dollar_insert, final)
     end function
+
+    !> Same as @ref expand_all, with the expanded line returned in `expanded`.
+    !!
+    !! The library calls the subroutine forms (`*_to`): gfortran keeps the
+    !! length of a deferred-length function result in a static variable of
+    !! the caller, which threads running at the same time would share
+    !! (GCC PR 113797).
+    !!
+    !! @ingroup group_macro
+    subroutine expand_all_to(expanded, ctx, macros, stitch, has_extra, implicit_conti, dollar_insert, final)
+        character(:), allocatable, intent(out)  :: expanded
+        type(context), intent(in)               :: ctx
+        type(macro), allocatable, intent(inout) :: macros(:)
+        logical, intent(out)                    :: stitch
+        logical, intent(in)                     :: has_extra
+        logical, intent(in)                     :: implicit_conti
+        logical, intent(in)                     :: dollar_insert
+        logical, intent(in), optional           :: final
+
+        call update_builtin_macros(macros, ctx, has_extra)
+        call expand_macros_to(expanded, ctx%content, macros, stitch, implicit_conti, dollar_insert, ctx, final=final)
+    end subroutine
 
     !> Add the predefined macros to a macro table, or update their values,
     !! for the line of a context.
@@ -382,22 +362,34 @@ contains
         !private
         type(datetime) :: date
         logical :: has_date
+        character(20) :: num
+        character(:), allocatable :: text
 
         if (.not. allocated(macros)) allocate(macros(0))
         call set('__FILE__', '"' // trim(ctx%path) // '"')
-        call set('__LINE__', tostring(ctx%line))
+        write(num, '(I0)') ctx%line
+        call set('__LINE__', trim(num))
         has_date = is_defined('__DATE__', macros) .and. is_defined('__TIME__', macros)
         if (has_extra) has_date = has_date .and. is_defined('__TIMESTAMP__', macros)
         if (.not. has_date) then
             date = now()
-            call set('__DATE__', '"' // date%to_string('MMM d yyyy') // '"')
-            call set('__TIME__', '"' // date%to_string('HH:mm:ss') // '"')
-            if (has_extra) call set('__TIMESTAMP__', '"' // date%to_string('ddd MMM d HH:mm:ss yyyy') // '"')
+            call date%format(text, 'MMM d yyyy')
+            call set('__DATE__', '"' // text // '"')
+            call date%format(text, 'HH:mm:ss')
+            call set('__TIME__', '"' // text // '"')
+            if (has_extra) then
+                call date%format(text, 'ddd MMM d HH:mm:ss yyyy')
+                call set('__TIMESTAMP__', '"' // text // '"')
+            end if
         end if
         if (has_extra) then
-            call set('__FILENAME__', '"' // filename(ctx%path, .true.) // '"')
+            call filename_to(text, ctx%path, .true.)
+            call set('__FILENAME__', '"' // text // '"')
             if (.not. is_defined('__FUNC__', macros)) call add(macros, '__FUNC__', '')
-            if (.not. is_defined('__COMPILER__', macros)) call add(macros, '__COMPILER__', get_compiler(.false.))
+            if (.not. is_defined('__COMPILER__', macros)) then
+                call get_compiler_to(text, .false.)
+                call add(macros, '__COMPILER__', text)
+            end if
         end if
     contains
         !> Define `name` as `val`, or update its value.
@@ -468,6 +460,28 @@ contains
         logical, intent(in), optional           :: keep_marks
         logical, intent(in), optional           :: final
         character(:), allocatable               :: expanded
+
+        call expand_macros_to(expanded, line, macros, stitch, implicit_conti, dollar_insert, ctx, keep_marks, final)
+    end function
+
+    !> Same as @ref expand_macros, with the expanded line returned in `expanded`.
+    !!
+    !! The library calls the subroutine forms (`*_to`): gfortran keeps the
+    !! length of a deferred-length function result in a static variable of
+    !! the caller, which threads running at the same time would share
+    !! (GCC PR 113797).
+    !!
+    !! @ingroup group_macro
+    subroutine expand_macros_to(expanded, line, macros, stitch, implicit_conti, dollar_insert, ctx, keep_marks, final)
+        character(:), allocatable, intent(out)  :: expanded
+        character(*), intent(in)                :: line
+        type(macro), allocatable, intent(inout) :: macros(:)
+        logical, intent(out)                    :: stitch
+        logical, intent(in)                     :: implicit_conti
+        logical, intent(in)                     :: dollar_insert
+        type(context), intent(in)               :: ctx
+        logical, intent(in), optional           :: keep_marks
+        logical, intent(in), optional           :: final
         !private
         integer :: imacro, paren_level, k
         type(digraph) :: graph
@@ -480,10 +494,10 @@ contains
         stitch = .false.
         keep = .false.; if (present(keep_marks)) keep = keep_marks
 
-        expanded = expand_macros_internal(line, imacro, macros)
+        call expand_macros_internal(expanded, line, imacro, macros)
         ! Checked on the final text: a call left open by an intermediate
         ! expansion may have been completed by the rest of the line.
-        unclosed_name = open_call(expanded)
+        call open_call(unclosed_name, expanded)
         unclosed = len(unclosed_name) > 0
 
         if (.not. keep) then
@@ -502,22 +516,22 @@ contains
             stitch = (tail(expanded) == '&') .and. unclosed
         end if
         if (unclosed .and. (last .or. .not. stitch)) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Unterminated macro call', &
                     label=label_type('Missing ")" in the call to macro ' // unclosed_name, &
                     max(index(line, unclosed_name), 1), len(unclosed_name)), &
                     source=trim(ctx%path)), &
-                    line, ctx%line))
+                    line, ctx%line, counts=ctx%counts)
         end if
     contains
         !> @private
-        recursive function expand_macros_internal(line, imacro, macros) result(expanded)
+        recursive subroutine expand_macros_internal(expanded, line, imacro, macros)
+            character(:), allocatable, intent(out)  :: expanded
             character(*), intent(in)                :: line
             integer, intent(in)                     :: imacro
             type(macro), allocatable, intent(inout) :: macros(:)
-            character(:), allocatable :: expanded
             !private
-            character(:), allocatable :: args_str, temp, va_args
+            character(:), allocatable :: args_str, temp, va_args, part
             character(:), allocatable :: token1, token2, prefix, suffix
             type(string), allocatable :: arg_values(:)
             integer :: c, i, j, k, n, pos, start, arg_start, nargs
@@ -645,12 +659,12 @@ contains
 
                                     if (macros(i)%is_variadic) then
                                         if (nargs < size(macros(i)%params)) then
-                                            call printf(render(diagnostic_report(LEVEL_ERROR, &
+                                            call report(diagnostic_report(LEVEL_ERROR, &
                                                     message='Variadic macro issue', &
                                                     label=label_type('Too few arguments for macro ' // macros(i), start, m_end - &
                                                     start), &
                                                     source=trim(ctx%path)), &
-                                                    expanded, ctx%line))
+                                                    expanded, ctx%line, counts=ctx%counts)
                                             cycle
                                         end if
                                         va_args = ''
@@ -659,12 +673,12 @@ contains
                                             va_args = va_args // arg_values(j)
                                         end do
                                     else if (nargs /= size(macros(i)%params)) then
-                                        call printf(render(diagnostic_report(LEVEL_ERROR, &
+                                        call report(diagnostic_report(LEVEL_ERROR, &
                                                 message='Function-like macro issue', &
                                                 label=label_type('Incorrect number of arguments for macro ' // macros(i), start, &
                                                 m_end - start), &
                                                 source=trim(ctx%path)), &
-                                                expanded, ctx%line))
+                                                expanded, ctx%line, counts=ctx%counts)
                                         cycle
                                     end if
 
@@ -738,11 +752,11 @@ contains
                                                 ! '##' are dropped.
                                                 k = len_trim(temp(:pos - 1))
                                                 if (k <= 0) then
-                                                    call printf(render(diagnostic_report(LEVEL_ERROR, &
+                                                    call report(diagnostic_report(LEVEL_ERROR, &
                                                             message='Syntax error', &
                                                             label=label_type('No token before ##', pos, 2), &
                                                             source=trim(ctx%path)), &
-                                                            temp, ctx%line))
+                                                            temp, ctx%line, counts=ctx%counts)
                                                     ! Drop the operator, or the same '##' is found forever.
                                                     temp = trim(adjustl(temp(pos + 2:)))
                                                     cycle
@@ -755,11 +769,11 @@ contains
                                                 ! Find token2 (after ##)
                                                 k = pos + 2
                                                 if (k > len_trim(temp)) then
-                                                    call printf(render(diagnostic_report(LEVEL_ERROR, &
+                                                    call report(diagnostic_report(LEVEL_ERROR, &
                                                             message='Syntax error', &
                                                             label=label_type('No token after ##', pos, 2), &
                                                             source=trim(ctx%path)), &
-                                                            temp, ctx%line))
+                                                            temp, ctx%line, counts=ctx%counts)
                                                     ! Drop the operator, or the same '##' is found forever.
                                                     temp = trim(temp(:pos - 1))
                                                     cycle
@@ -774,10 +788,14 @@ contains
                                                 end if
 
                                                 ! Concatenate, replacing the full 'token1 ## token2' pattern
-                                                if (is_defined(token1, macros, idx=k)) &
-                                                        token1 = expand_macros_internal(token1, imacro, macros)
-                                                if (is_defined(token2, macros, idx=k)) &
-                                                        token2 = expand_macros_internal(token2, imacro, macros)
+                                                if (is_defined(token1, macros, idx=k)) then
+                                                    call expand_macros_internal(part, token1, imacro, macros)
+                                                    call move_alloc(part, token1)
+                                                end if
+                                                if (is_defined(token2, macros, idx=k)) then
+                                                    call expand_macros_internal(part, token2, imacro, macros)
+                                                    call move_alloc(part, token2)
+                                                end if
 
                                                 temp = trim(prefix // trim(token1) // trim(token2) // suffix)
                                             end if
@@ -841,7 +859,8 @@ contains
 
                                     call graph%add_edge(imacro, i)
                                     if (.not. graph%is_circular(i)) then
-                                        temp = expand_macros_internal(temp, i, macros)  ! Only for nested macros
+                                        call expand_macros_internal(part, temp, i, macros)  ! Only for nested macros
+                                        call move_alloc(part, temp)
                                     else
                                         ! A macro met again inside its own expansion is left as it
                                         ! is, without a diagnostic, as in the C preprocessor. The
@@ -872,10 +891,11 @@ contains
                             ! function-like macro name produced by the replacement can pick
                             ! up its arguments from the rest of the line.
                             macros(i)%expanding = .true.
-                            temp = expand_macros_internal(trim(macros(i)%value), i, macros)
+                            call expand_macros_internal(temp, trim(macros(i)%value), i, macros)
                             macros(i)%expanding = .false.
                             expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
-                            expanded = expand_macros_internal(expanded, imacro, macros)
+                            call expand_macros_internal(part, expanded, imacro, macros)
+                            call move_alloc(part, expanded)
                         end if
                     end if
                 end do
@@ -889,14 +909,14 @@ contains
                 if (tail(expanded(:pos - 1)) == '&' .or. head(adjustl(expanded(:pos - 1))) == '&') &
                         expanded = trim(expanded(:pos - 1))
             end if
-        end function
+        end subroutine
 
         !> Name of a function-like macro whose call is still open at the end
         !! of `text` (its '(' has no matching ')'), or an empty string.
         !! Names marked with @ref NOEXPAND and string literals are skipped.
-        function open_call(text) result(name)
-            character(*), intent(in)  :: text
-            character(:), allocatable :: name
+        subroutine open_call(name, text)
+            character(:), allocatable, intent(out)  :: name
+            character(*), intent(in)                :: text
             !private
             integer :: i, c, j, n, lvl, l
             character :: q, aq
@@ -939,8 +959,8 @@ contains
                     end if
                 end do
             end do
-        end function
-    end function
+        end subroutine
+    end subroutine
 
     !> Return the macro name operand of a directive such as `#ifdef`,
     !! `#ifndef`, `#elifdef`, `#elifndef` or `#undef`.
@@ -964,6 +984,22 @@ contains
         type(context), intent(in)   :: ctx
         character(*), intent(in)    :: token
         character(:), allocatable   :: name
+
+        call directive_name_to(name, ctx, token)
+    end function
+
+    !> Same as @ref directive_name, with the name returned in `name`.
+    !!
+    !! The library calls the subroutine forms (`*_to`): gfortran keeps the
+    !! length of a deferred-length function result in a static variable of
+    !! the caller, which threads running at the same time would share
+    !! (GCC PR 113797).
+    !!
+    !! @ingroup group_macro
+    subroutine directive_name_to(name, ctx, token)
+        character(:), allocatable, intent(out)  :: name
+        type(context), intent(in)               :: ctx
+        character(*), intent(in)                :: token
         !private
         character(*), parameter :: ident = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'
         integer :: pos, first, last, extra
@@ -983,13 +1019,13 @@ contains
         if (extra < len(ctx%content)) then
             if (ctx%content(extra:extra + 1) == '//') return
         end if
-        call printf(render(diagnostic_report(LEVEL_WARNING, &
+        call report(diagnostic_report(LEVEL_WARNING, &
                 message='Extra tokens', &
                 label=label_type('Extra tokens at end of #' // token // ' directive', &
                 extra, len_trim(ctx%content) - extra + 1), &
                 source=trim(ctx%path)), &
-                trim(ctx%content), ctx%line))
-    end function
+                trim(ctx%content), ctx%line, counts=ctx%counts)
+    end subroutine
 
     !> Check that a string is a valid macro name.
     !!
@@ -1109,100 +1145,76 @@ contains
         end do
     end function
 
-    !> Convert a scalar value to its textual representation.
-    !!
-    !! Supports intrinsic integer, real, logical, character, and complex
-    !! values of common kinds.
-    !!
-    !! Primarily intended for internal diagnostics and macro processing.
-    !! @private
-    !! @ingroup group_macro
-    function tostring(any)
-        class(*), intent(in) :: any
-        !private
-        character(:), allocatable   :: tostring
-        character(4096)             :: line
-
-        call print_any(any); tostring = trim(line)
-    contains
-        !> @private
-        subroutine print_any(any)
-            use, intrinsic :: iso_fortran_env, only: int8, &
-                    int16, &
-                    int32, &
-                    int64, &
-                    real32, &
-                    real64, &
-                    real128
-            class(*), intent(in)     :: any
-
-            select type (any)
-            type is (integer(kind=int8)); write(line, '(i0)') any
-            type is (integer(kind=int16)); write(line, '(i0)') any
-            type is (integer(kind=int32)); write(line, '(i0)') any
-            type is (integer(kind=int64)); write(line, '(i0)') any
-            type is (real(kind=real32)); write(line, '(1pg0)') any
-            type is (real(kind=real64)); write(line, '(1pg0)') any
-#ifdef _R16
-            type is (real(kind=real128)); write(line, '(1pg0)') any
-#endif
-            type is (logical); write(line, '(1l)') any
-            type is (character(*)); write(line, '(a)') any
-            type is (complex(kind=real32)); write(line, '("(",1pg0,",",1pg0,")")') any
-            type is (complex(kind=real64)); write(line, '("(",1pg0,",",1pg0,")")') any
-#ifdef _R16
-            type is (complex(kind=real128)); write(line, '("(",1pg0,",",1pg0,")")') any
-#endif
-            end select
-        end subroutine
-    end function
-
     !> Internal helper: grow dynamic macro array in chunks for efficiency
     !! Adds a new macro to the allocatable array.
     !! Also detects direct self-references (A -> A) and marks both sides as cyclic.
     !!
     subroutine add_to(array, val)
         type(macro), allocatable, intent(inout) :: array(:)
-        type(macro), intent(in)                 :: val(..)
+        type(macro), intent(in)                 :: val
+        !private
+        type(macro), allocatable :: tmp(:)
+        logical :: isdef
+        integer :: i, n
+
+        n = size_of(array)
+        isdef = .false.
+        do i = 1, n
+            if (array(i) == val) then
+                array(i) = val
+                isdef = .true.
+            end if
+        end do
+        if (.not. isdef) then
+            allocate(tmp(n + 1))
+            if (n > 0) tmp(1:n) = array
+            tmp(n + 1) = val
+            call move_alloc(tmp, array)
+        end if
+        call mark_cyclic(array, n)
+    end subroutine
+
+    !> Internal helper: same as @ref add_to for several macros.
+    !! The macros already defined are updated, the others are appended.
+    subroutine add_many(array, val)
+        type(macro), allocatable, intent(inout) :: array(:)
+        type(macro), intent(in)                 :: val(:)
         !private
         type(macro), allocatable :: tmp(:)
         logical, allocatable :: isdef(:)
-        integer :: i, j, n
+        integer :: i, j, k, n
 
         n = size_of(array)
-
-        select rank (val)
-        rank(0)
-            allocate(isdef(1), source=.false.)
+        allocate(isdef(size(val)), source=.false.)
+        do j = 1, size(val)
             do i = 1, n
-                if (array(i) == val) then
-                    array(i) = val
-                    isdef(1) = .true.
-                end if
-            end do
-            if (.not. isdef(1)) then
-                allocate(tmp(n + 1))
-                if (n > 0) tmp(1:n) = array
-                tmp(n + 1) = val
-                call move_alloc(tmp, array)
-                if (allocated(tmp)) deallocate(tmp)
-            end if
-        rank(1)
-            allocate(isdef(size(val)), source=.false.)
-            do concurrent (i = 1:n, j = 1:size(val))
                 if (array(i) == val(j)) then
                     array(i) = val(j)
                     isdef(j) = .true.
                 end if
             end do
-            n = size_of(array); allocate(tmp(n + count(isdef)))
-            if (n > 0) tmp(1:n) = array
-            tmp(n + 1:) = pack(val, isdef)
-            call move_alloc(tmp, array)
-            if (allocated(tmp)) deallocate(tmp)
-        end select
+        end do
+        allocate(tmp(n + count(.not. isdef)))
+        if (n > 0) tmp(1:n) = array
+        k = n
+        do j = 1, size(val)
+            if (isdef(j)) cycle
+            k = k + 1
+            tmp(k) = val(j)
+        end do
+        call move_alloc(tmp, array)
+        call mark_cyclic(array, n)
+    end subroutine
 
-        do i = 1, size_of(array)
+    !> Internal helper: detect direct self-references (A -> A) between the
+    !! macros appended after entry `n` and the others, and mark them cyclic.
+    subroutine mark_cyclic(array, n)
+        type(macro), intent(inout)  :: array(:)
+        integer, intent(in)         :: n
+        !private
+        integer :: i, j
+
+        do i = 1, size(array)
             do j = n + 1, size(array)
                 if (i == j) cycle
                 if (array(i) == array(j)%value .and. array(i)%value == array(j)) then
@@ -1245,7 +1257,7 @@ contains
         type(macro), intent(in)                 :: m(:)
 
         if (.not. allocated(this)) allocate(this(0))
-        call add_to(this, m)
+        call add_many(this, m)
     end subroutine
 
     !> Remove all macros from table
@@ -1371,7 +1383,7 @@ contains
         if (.not. is_defined('__FUNC__', macros, imacro)) return
 
         txt = lowercase(adjustl(trim(line)))
-        procname = extract_proc_name(txt, leaving)
+        call extract_proc_name(procname, txt, leaving)
 
         if (len_trim(procname) > 0) then
             macros(imacro)%value = procname
@@ -1417,10 +1429,10 @@ contains
     !!         procedure declaration is detected.
     !!
     !! @ingroup group_macro
-    function extract_proc_name(txt, leaving) result(name)
-        character(*), intent(in)    :: txt
-        logical, intent(out)        :: leaving
-        character(:), allocatable   :: name
+    subroutine extract_proc_name(name, txt, leaving)
+        character(:), allocatable, intent(out)  :: name
+        character(*), intent(in)                :: txt
+        logical, intent(out)                    :: leaving
         !private
         integer :: pos, istart, iend
         character(:), allocatable :: tmp
@@ -1557,5 +1569,5 @@ contains
                 is_ident = .false.
             end select
         end function
-    end function
+    end subroutine
 end module

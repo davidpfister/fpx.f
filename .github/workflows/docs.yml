@@ -1,9 +1,9 @@
 name: Docs
 
 # Builds the documentation with Doxygen and publishes it on GitHub Pages.
-# The generated site is not committed: in the repository settings, Pages must use
-# "GitHub Actions" as its source (Settings > Pages > Build and deployment).
-# Pull requests only build the site, to catch errors before they reach master.
+# The site is not committed (docs/ is ignored): in the repository settings, Pages
+# must use "GitHub Actions" as its source (Settings > Pages > Build and deployment).
+# Pull requests build the site without publishing it.
 
 on:
   push:
@@ -14,14 +14,8 @@ on:
 permissions:
   contents: read
 
-# One deployment at a time; a newer push does not cancel a deployment in progress.
-concurrency:
-  group: pages-${{ github.ref }}
-  cancel-in-progress: false
-
 env:
-  # The version the site is styled for (config/header.html, layout.xml); the
-  # Doxygen of the Ubuntu packages is much older.
+  # Same version as config/header.html is written for.
   DOXYGEN_VERSION: 1.18.0
 
 jobs:
@@ -30,25 +24,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Doxygen
+        id: cache-doxygen
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/doxygen-${{ env.DOXYGEN_VERSION }}
+          key: doxygen-${{ env.DOXYGEN_VERSION }}-linux
+
       - name: Install Doxygen
+        if: steps.cache-doxygen.outputs.cache-hit != 'true'
         run: |
           tag="Release_${DOXYGEN_VERSION//./_}"
-          curl -fsSL "https://github.com/doxygen/doxygen/releases/download/${tag}/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz" \
-            | tar -xz -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/doxygen-${DOXYGEN_VERSION}/bin" >> "$GITHUB_PATH"
+          curl -fsSL "https://github.com/doxygen/doxygen/releases/download/$tag/doxygen-$DOXYGEN_VERSION.linux.bin.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP" "doxygen-$DOXYGEN_VERSION/bin"
+
+      - name: Add Doxygen to the PATH
+        run: |
+          echo "$RUNNER_TEMP/doxygen-$DOXYGEN_VERSION/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/doxygen-$DOXYGEN_VERSION/bin/doxygen" --version
 
       # Doxyfile.in writes the site to ../docs
       - name: Build
         working-directory: .dox
-        run: |
-          doxygen --version
-          doxygen Doxyfile.in
+        run: doxygen Doxyfile.in
 
       - name: Post-process
         shell: pwsh
         run: ./tools/Fix-Doxygen.ps1 -Path ./docs
 
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: docs
 
@@ -59,6 +64,10 @@ jobs:
     permissions:
       pages: write
       id-token: write
+    # One deployment at a time; a newer push does not cancel a deployment in progress.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

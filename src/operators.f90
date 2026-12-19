@@ -117,14 +117,19 @@ module fpx_operators
 
     implicit none; private
 
-    !> Greater than zero while parsing an operand whose value is not used:
-    !! the right side of `0 && x` or `1 || x`, or the branch of `c ? x : y`
-    !! that is not selected. As in C, such operands are parsed but raise no
-    !! evaluation error (e.g. division by zero).
-    integer :: unevaluated = 0
+    !> State of one evaluation, passed down the parser (no module state, so
+    !! that expressions can be evaluated in parallel).
+    type :: eval_state
+        !> Greater than zero while parsing an operand whose value is not used:
+        !! the right side of `0 && x` or `1 || x`, or the branch of `c ? x : y`
+        !! that is not selected. As in C, such operands are parsed but raise no
+        !! evaluation error (e.g. division by zero).
+        integer :: unevaluated = 0
+        !> Depth of the macros expanded inside the expression.
+        integer :: depth = 0
+    end type
 
-    public :: evaluate_expression, &
-            parse_expression
+    public :: evaluate_expression
 
     !> Evaluates a preprocessor-style expression with macro substitution.
     !! Tokenizes the input expression, expands macros where appropriate,
@@ -223,8 +228,9 @@ contains
         integer, intent(out), optional          :: val
         !private
         integer(int64) :: result
+        type(eval_state) :: es
 
-        res = evaluate(expr, macros, ctx, result)
+        res = evaluate(expr, macros, ctx, result, es)
         ! The expression is evaluated with 64-bit integers, as C does with
         ! intmax_t; the value returned here is clamped to the default kind.
         if (present(val)) val = int(max(min(result, int(huge(val), int64)), -int(huge(val), int64) - 1))
@@ -237,14 +243,16 @@ contains
     !! @param[inout] macros Array of defined macros
     !! @param[in]    ctx    Context
     !! @param[out]   val    Value of the expression (0 if it is invalid)
+    !! @param[inout] es     State of the evaluation
     !! @return .true. if the expression evaluated successfully to non-zero
     !!
     !! @private
     !! @ingroup group_operators
-    recursive logical function evaluate(expr, macros, ctx, val) result(res)
+    recursive logical function evaluate(expr, macros, ctx, val, es) result(res)
         character(*), intent(in)                :: expr
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         integer(int64), intent(out)             :: val
         !private
         type(token), allocatable :: tokens(:)
@@ -254,23 +262,23 @@ contains
 
         call tokenize(expr, tokens, ntokens)
         if (ntokens == 0) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Tokenization failed', &
                     label=label_type('No tokens found', 1, len_trim(expr)), &
                     source=trim(ctx%path)), &
-                    expr, ctx%line))
+                    expr, ctx%line, counts=ctx%counts)
             res = .false.
             return
         end if
 
         pos = 1
-        val = parse_expression(expr, tokens, ntokens, pos, macros, ctx)
+        val = parse_expression(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos <= ntokens) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Tokenization failed', &
                     label=label_type('Extra tokens found', tokens(pos)%start, len_trim(tokens(pos)%value)), &
                     source=trim(ctx%path)), &
-                    expr, ctx%line))
+                    expr, ctx%line, counts=ctx%counts)
             val = 0
             res = .false.
             return
@@ -296,15 +304,16 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_expression(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_expression(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
 
-        val = parse_conditional(expr, tokens, ntokens, pos, macros, ctx)
+        val = parse_conditional(expr, tokens, ntokens, pos, macros, ctx, es)
     end function
 
     !> Parses conditional expressions (?:). Right-associative.
@@ -317,18 +326,19 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_conditional(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_conditional(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: condition, true_val, false_val
 
         ! First parse condition at higher precedence
-        condition = parse_or(expr, tokens, ntokens, pos, macros, ctx)
+        condition = parse_or(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = condition
             return
@@ -337,17 +347,17 @@ contains
         if (pos <= ntokens .and. tokens(pos)%value == '?') then
             pos = pos + 1
             ! Parse true expression (full expression allowed)
-            if (condition == 0) unevaluated = unevaluated + 1
-            true_val = parse_expression(expr, tokens, ntokens, pos, macros, ctx)
-            if (condition == 0) unevaluated = unevaluated - 1
+            if (condition == 0) es%unevaluated = es%unevaluated + 1
+            true_val = parse_expression(expr, tokens, ntokens, pos, macros, ctx, es)
+            if (condition == 0) es%unevaluated = es%unevaluated - 1
 
             ! Expect ':'
             if (pos > ntokens .or. tokens(pos)%value /= ':') then
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='Syntax error', &
                         label=label_type('Expected ":" in conditional expression', 1, len(expr)), &
                         source=trim(ctx%path)), &
-                        expr, ctx%line))
+                        expr, ctx%line, counts=ctx%counts)
                 val = 0
                 return
             end if
@@ -355,9 +365,9 @@ contains
             pos = pos + 1
 
             ! Parse false expression (right-associative)
-            if (condition /= 0) unevaluated = unevaluated + 1
-            false_val = parse_conditional(expr, tokens, ntokens, pos, macros, ctx)
-            if (condition /= 0) unevaluated = unevaluated - 1
+            if (condition /= 0) es%unevaluated = es%unevaluated + 1
+            false_val = parse_conditional(expr, tokens, ntokens, pos, macros, ctx, es)
+            if (condition /= 0) es%unevaluated = es%unevaluated - 1
 
             ! Evaluate condition
             val = merge(true_val, false_val, condition /= 0)
@@ -377,17 +387,18 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_or(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_or(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left, right
 
-        left = parse_and(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_and(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
@@ -396,9 +407,9 @@ contains
             pos = pos + 1
             ! The right operand is always parsed (to consume its tokens), in its
             ! own statement: Fortran may skip a function call inside .or.
-            if (left /= 0) unevaluated = unevaluated + 1
-            right = parse_and(expr, tokens, ntokens, pos, macros, ctx)
-            if (left /= 0) unevaluated = unevaluated - 1
+            if (left /= 0) es%unevaluated = es%unevaluated + 1
+            right = parse_and(expr, tokens, ntokens, pos, macros, ctx, es)
+            if (left /= 0) es%unevaluated = es%unevaluated - 1
             val = merge(1_int64, 0_int64, left /= 0 .or. right /= 0)
             left = val
         end do
@@ -415,17 +426,18 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_and(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_and(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left, right
 
-        left = parse_bitwise_or(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_bitwise_or(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
@@ -434,9 +446,9 @@ contains
             pos = pos + 1
             ! The right operand is always parsed (to consume its tokens), in its
             ! own statement: Fortran may skip a function call inside .and.
-            if (left == 0) unevaluated = unevaluated + 1
-            right = parse_bitwise_or(expr, tokens, ntokens, pos, macros, ctx)
-            if (left == 0) unevaluated = unevaluated - 1
+            if (left == 0) es%unevaluated = es%unevaluated + 1
+            right = parse_bitwise_or(expr, tokens, ntokens, pos, macros, ctx, es)
+            if (left == 0) es%unevaluated = es%unevaluated - 1
             val = merge(1_int64, 0_int64, left /= 0 .and. right /= 0)
             left = val
         end do
@@ -453,24 +465,25 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_bitwise_or(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_bitwise_or(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left
 
-        left = parse_bitwise_xor(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_bitwise_xor(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
         end if
         do while (pos <= ntokens .and. tokens(pos)%value == '|')
             pos = pos + 1
-            val = parse_bitwise_xor(expr, tokens, ntokens, pos, macros, ctx)
+            val = parse_bitwise_xor(expr, tokens, ntokens, pos, macros, ctx, es)
             left = ior(left, val)
         end do
         val = left
@@ -486,24 +499,25 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_bitwise_xor(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_bitwise_xor(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left
 
-        left = parse_bitwise_and(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_bitwise_and(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
         end if
         do while (pos <= ntokens .and. tokens(pos)%value == '^')
             pos = pos + 1
-            val = parse_bitwise_and(expr, tokens, ntokens, pos, macros, ctx)
+            val = parse_bitwise_and(expr, tokens, ntokens, pos, macros, ctx, es)
             left = ieor(left, val)
         end do
         val = left
@@ -519,24 +533,25 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_bitwise_and(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_bitwise_and(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left
 
-        left = parse_equality(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_equality(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
         end if
         do while (pos <= ntokens .and. tokens(pos)%value == '&')
             pos = pos + 1
-            val = parse_equality(expr, tokens, ntokens, pos, macros, ctx)
+            val = parse_equality(expr, tokens, ntokens, pos, macros, ctx, es)
             left = iand(left, val)
         end do
         val = left
@@ -552,17 +567,18 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_equality(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_equality(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left, right
 
-        left = parse_relational(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_relational(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
@@ -570,11 +586,11 @@ contains
         do while (pos <= ntokens .and. (tokens(pos)%value == '==' .or. tokens(pos)%value == '!='))
             if (tokens(pos)%value == '==') then
                 pos = pos + 1
-                right = parse_relational(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_relational(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = merge(1_int64, 0_int64, left == right)
             else
                 pos = pos + 1
-                right = parse_relational(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_relational(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = merge(1_int64, 0_int64, left /= right)
             end if
             left = val
@@ -592,17 +608,18 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_relational(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_relational(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left, right
 
-        left = parse_shifting(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_shifting(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
@@ -611,19 +628,19 @@ contains
                 tokens(pos)%value == '<=' .or. tokens(pos)%value == '>='))
             if (tokens(pos)%value == '<') then
                 pos = pos + 1
-                right = parse_shifting(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_shifting(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = merge(1_int64, 0_int64, left < right)
             else if (tokens(pos)%value == '>') then
                 pos = pos + 1
-                right = parse_shifting(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_shifting(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = merge(1_int64, 0_int64, left > right)
             else if (tokens(pos)%value == '<=') then
                 pos = pos + 1
-                right = parse_shifting(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_shifting(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = merge(1_int64, 0_int64, left <= right)
             else
                 pos = pos + 1
-                right = parse_shifting(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_shifting(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = merge(1_int64, 0_int64, left >= right)
             end if
             left = val
@@ -641,17 +658,18 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_shifting(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_shifting(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left, right
 
-        left = parse_additive(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_additive(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
@@ -659,11 +677,11 @@ contains
         do while (pos <= ntokens .and. (tokens(pos)%value == '<<' .or. tokens(pos)%value == '>>'))
             if (tokens(pos)%value == '<<') then
                 pos = pos + 1
-                right = parse_additive(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_additive(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = lshift(left, int(right))
             else
                 pos = pos + 1
-                right = parse_additive(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_additive(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = rshift(left, int(right))
             end if
             left = val
@@ -681,17 +699,18 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_additive(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_additive(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left, right
 
-        left = parse_multiplicative(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_multiplicative(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
@@ -699,11 +718,11 @@ contains
         do while (pos <= ntokens .and. (tokens(pos)%value == '+' .or. tokens(pos)%value == '-'))
             if (tokens(pos)%value == '+') then
                 pos = pos + 1
-                right = parse_multiplicative(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_multiplicative(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = left + right
             else
                 pos = pos + 1
-                right = parse_multiplicative(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_multiplicative(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = left - right
             end if
             left = val
@@ -721,18 +740,19 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_multiplicative(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_multiplicative(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left, right
         integer :: k
 
-        left = parse_unary(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_unary(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
@@ -740,19 +760,19 @@ contains
         do while (pos <= ntokens .and. (tokens(pos)%value == '*' .or. tokens(pos)%value == '/' .or. tokens(pos)%value == '%'))
             if (tokens(pos)%value == '*') then
                 pos = pos + 1
-                right = parse_unary(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_unary(expr, tokens, ntokens, pos, macros, ctx, es)
                 val = left * right
             else
                 k = pos
                 pos = pos + 1
-                right = parse_unary(expr, tokens, ntokens, pos, macros, ctx)
+                right = parse_unary(expr, tokens, ntokens, pos, macros, ctx, es)
                 if (right == 0) then
-                    if (unevaluated == 0) then
-                        call printf(render(diagnostic_report(LEVEL_ERROR, &
+                    if (es%unevaluated == 0) then
+                        call report(diagnostic_report(LEVEL_ERROR, &
                                 message='Invalid expression', &
                                 label=label_type('Division by zero', tokens(k)%start, 1), &
                                 source=trim(ctx%path)), &
-                                expr, ctx%line))
+                                expr, ctx%line, counts=ctx%counts)
                     end if
                     val = 0
                 else if (tokens(k)%value == '/') then
@@ -778,17 +798,18 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_power(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_power(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer(int64) :: left, right
 
-        left = parse_atom(expr, tokens, ntokens, pos, macros, ctx)
+        left = parse_atom(expr, tokens, ntokens, pos, macros, ctx, es)
         if (pos > ntokens) then
             val = left
             return
@@ -796,7 +817,7 @@ contains
         if (pos <= ntokens .and. tokens(pos)%value == '**') then
             pos = pos + 1
             ! recurse at same precedence level
-            right = parse_power(expr, tokens, ntokens, pos, macros, ctx)
+            right = parse_power(expr, tokens, ntokens, pos, macros, ctx, es)
             val = left**right
         else
             val = left
@@ -813,28 +834,29 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_unary(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_unary(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
 
         if (pos <= ntokens .and. tokens(pos)%value == '!') then
             pos = pos + 1
-            val = merge(0_int64, 1_int64, parse_unary(expr, tokens, ntokens, pos, macros, ctx) /= 0)
+            val = merge(0_int64, 1_int64, parse_unary(expr, tokens, ntokens, pos, macros, ctx, es) /= 0)
         else if (pos <= ntokens .and. tokens(pos)%value == '-') then
             pos = pos + 1
-            val = -parse_unary(expr, tokens, ntokens, pos, macros, ctx)
+            val = -parse_unary(expr, tokens, ntokens, pos, macros, ctx, es)
         else if (pos <= ntokens .and. tokens(pos)%value == '+') then
             pos = pos + 1
-            val = parse_unary(expr, tokens, ntokens, pos, macros, ctx)
+            val = parse_unary(expr, tokens, ntokens, pos, macros, ctx, es)
         else if (pos <= ntokens .and. tokens(pos)%value == '~') then
             pos = pos + 1
-            val = not(parse_unary(expr, tokens, ntokens, pos, macros, ctx))
+            val = not(parse_unary(expr, tokens, ntokens, pos, macros, ctx, es))
         else
-            val = parse_power(expr, tokens, ntokens, pos, macros, ctx)
+            val = parse_power(expr, tokens, ntokens, pos, macros, ctx, es)
         end if
     end function
 
@@ -848,25 +870,25 @@ contains
     !! @return Integer value of the parsed expression
     !!
     !! @ingroup group_operators
-    recursive integer(int64) function parse_atom(expr, tokens, ntokens, pos, macros, ctx) result(val)
+    recursive integer(int64) function parse_atom(expr, tokens, ntokens, pos, macros, ctx, es) result(val)
         character(*), intent(in)                :: expr
         type(token), intent(in)                 :: tokens(:)
         integer, intent(in)                     :: ntokens
         integer, intent(inout)                  :: pos
         type(macro), allocatable, intent(inout) :: macros(:)
         type(context), intent(in)               :: ctx
+        type(eval_state), intent(inout)         :: es
         !private
         integer :: i, k, q, level
         character(:), allocatable :: expanded, text
         logical :: stitch, function_like
-        integer, save :: depth = 0
 
         if (pos > ntokens) then
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Syntax error', &
                     label=label_type('Unexpected end of expression', pos, 1), &
                     source=trim(ctx%path)), &
-                    expr, ctx%line))
+                    expr, ctx%line, counts=ctx%counts)
             val = 0
             return
         end if
@@ -913,30 +935,30 @@ contains
                 pos = pos + 1
             end if
 
-            if (depth >= MAX_DEPTH) then
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+            if (es%depth >= MAX_DEPTH) then
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='Invalid expression', &
                         label=label_type('Macro expansion too deep', 1, len_trim(expr)), &
                         source=trim(ctx%path)), &
-                        expr, ctx%line))
+                        expr, ctx%line, counts=ctx%counts)
                 return
             end if
             ! Names left unexpanded because they refer to themselves keep their
             ! marker, so they are undefined in the rescan below and count as 0.
-            expanded = expand_macros(text, macros, stitch, global%implicit_continuation, &
+            call expand_macros_to(expanded, text, macros, stitch, global%implicit_continuation, &
                     global%support_dollar_insert, ctx, keep_marks=.true.)
-            depth = depth + 1
-            if (.not. evaluate(expanded, macros, ctx, val)) val = 0
-            depth = depth - 1
+            es%depth = es%depth + 1
+            if (.not. evaluate(expanded, macros, ctx, val, es)) val = 0
+            es%depth = es%depth - 1
         else if (tokens(pos)%value == '(') then
             pos = pos + 1
-            val = parse_expression(expr, tokens, ntokens, pos, macros, ctx)
+            val = parse_expression(expr, tokens, ntokens, pos, macros, ctx, es)
             if (pos > ntokens .or. tokens(pos)%value /= ')') then
-                call printf(render(diagnostic_report(LEVEL_ERROR, &
+                call report(diagnostic_report(LEVEL_ERROR, &
                         message='Syntax error', &
                         label=label_type('Missing closing parenthesis in expression', len(expr), 1), &
                         source=trim(ctx%path)), &
-                        expr, ctx%line))
+                        expr, ctx%line, counts=ctx%counts)
                 val = 0
             else
                 pos = pos + 1
@@ -946,11 +968,11 @@ contains
             val = merge(1_int64, 0_int64, is_defined(expanded, macros))
             pos = pos + 1
         else
-            call printf(render(diagnostic_report(LEVEL_ERROR, &
+            call report(diagnostic_report(LEVEL_ERROR, &
                     message='Invalid expression', &
                     label=label_type('Unknown token', 1, len_trim(tokens(pos)%value)), &
                     source=trim(ctx%path)), &
-                    expr, ctx%line))
+                    expr, ctx%line, counts=ctx%counts)
             val = 0
             pos = pos + 1
         end if

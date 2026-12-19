@@ -75,6 +75,7 @@ module fpx_string
             tail,         &
             previous,     &
             concat,       &
+            concat_to,    &
             writechk,     &
             uppercase,    &
             lowercase
@@ -118,14 +119,22 @@ module fpx_string
         procedure, pass(lhs), private    :: string_eq_string  !! Equal to string logical operator.
         procedure, pass(lhs), private    :: string_eq_character  !! Equal to character logical operator.
         procedure, pass(rhs), private    :: character_eq_string  !! Equal to character (inverted) logical operator.
+#ifndef __GFORTRAN__
         procedure, pass(dtv), private    :: write_formatted  !! Formatted output.
+#endif
         !! @endcond
         generic, public :: assignment(=) => character_assign_string, &
                 string_assign_character
         generic, public :: operator(==) => string_eq_string, &
                 string_eq_character, &
                 character_eq_string
+        ! gfortran makes every local variable of a type with defined output
+        ! (and of its extensions, such as macro) a static variable, even in a
+        ! recursive procedure: threads running at the same time would share
+        ! them. The binding is left out with gfortran.
+#ifndef __GFORTRAN__
         generic, public :: write(formatted) => write_formatted
+#endif
     end type
 
     !> Return the length of a @ref string object.
@@ -508,6 +517,19 @@ contains
         end if
     end function
 
+    !> Length of the characters of a string, 0 when they are not allocated.
+    !!
+    !! It gives the length of the results of the concatenations, which is
+    !! not deferred: gfortran keeps the length of a deferred-length function
+    !! result in a static variable of the caller, which threads running at
+    !! the same time would share (GCC PR 113797).
+    pure integer function chars_len(this) result(res)
+        class(string), intent(in) :: this
+
+        res = 0
+        if (allocated(this%chars)) res = len(this%chars)
+    end function
+
     !> Concatenation of two string objects.
     !! @param[in] lhs left-hand side string
     !! @param[in] rhs right-hand side string
@@ -517,7 +539,7 @@ contains
     pure function string_concat_string(lhs, rhs) result(res)
         class(string), intent(in) :: lhs
         class(string), intent(in) :: rhs
-        character(:), allocatable :: res
+        character(chars_len(lhs) + chars_len(rhs)) :: res
 
         if (allocated(lhs%chars) .and. allocated(rhs%chars)) then
             res = lhs%chars // rhs%chars
@@ -539,7 +561,7 @@ contains
     pure function string_concat_character(lhs, rhs) result(res)
         class(string), intent(in)   :: lhs
         character(*), intent(in)    :: rhs
-        character(:), allocatable   :: res
+        character(chars_len(lhs) + len(rhs)) :: res
 
         if (allocated(lhs%chars)) then
             res = lhs%chars // rhs
@@ -557,7 +579,7 @@ contains
     pure function character_concat_string(lhs, rhs) result(res)
         character(*), intent(in)    :: lhs
         class(string), intent(in)   :: rhs
-        character(:), allocatable   :: res
+        character(len(lhs) + chars_len(rhs)) :: res
 
         if (allocated(rhs%chars)) then
             res = lhs // rhs%chars
@@ -659,6 +681,7 @@ contains
     !! @endcode
     !!
     !! @ingroup group_string
+#ifndef __GFORTRAN__
     ! allow(assumed-size-character-intent)
     subroutine write_formatted(dtv, unit, iotype, v_list, iostat, iomsg)
         class(string), intent(in)   :: dtv
@@ -674,6 +697,7 @@ contains
             write(unit, '(A)', iostat=iostat, iomsg=iomsg) ''
         end if
     end subroutine
+#endif
 
     !> Checks if a string starts with a given prefix
     !! Returns `.true.` if the string `str` (after trimming leading/trailing whitespace)
@@ -763,6 +787,24 @@ contains
         character(*), intent(in) :: str1
         character(*), intent(in) :: str2
         character(:), allocatable :: res
+
+        call concat_to(res, str1, str2)
+    end function
+
+    !> Same as @ref concat, with the result returned in `res`.
+    !!
+    !! The library calls this form: gfortran keeps the length of a
+    !! deferred-length function result in a static variable of the caller,
+    !! which threads running at the same time would share (GCC PR 113797).
+    !! @param[out] res  Concatenated string
+    !! @param[in]  str1 first line
+    !! @param[in]  str2 second line
+    !!
+    !! @ingroup group_string
+    subroutine concat_to(res, str1, str2)
+        character(:), allocatable, intent(out) :: res
+        character(*), intent(in) :: str1
+        character(*), intent(in) :: str2
         !private
         integer :: n1, n2
 
@@ -790,7 +832,7 @@ contains
             if (str1(n1:n1) == ' ' .and. str2(n2:n2) == ' ') n2 = n2 + 1
         end if
         res = str1(:n1) // str2(n2:)
-    end function
+    end subroutine
 
     !> Convert string to upper case (respects contents of quotes).
     !! @param[in] str input string
