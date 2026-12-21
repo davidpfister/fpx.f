@@ -17,6 +17,6 @@ fprintf(stderr, "%s:%d\n", "macro.c", 11);
 
 
 
-printf("hello");
+printf("hello" );
 
-printf("hello %d", 42);
+printf("hello %d" , 42);

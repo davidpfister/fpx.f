@@ -18,6 +18,9 @@
 !! @par Expansion Model
 !! Macros are expanded recursively.
 !! A macro met again inside its own expansion is left as it is, as in C.
+!! Tokens are joined by `##` only: a blank separates the result of a macro
+!! from the text next to it when they would read as one token (`ID(q)z` gives
+!! `q z`).
 !! Macro lookup is currently linear in the number of defined macros.
 !!
 !! @par Expansion Pipeline
@@ -173,6 +176,12 @@ module fpx_macro
     !! placemarker), until the operands are pasted.
     !! @private
     character(*), parameter :: PLACEMARKER = achar(3)
+
+    !> Stands between two tokens that a replacement puts side by side and that
+    !! would read as one (`ID(q)z`). It becomes a blank at the end of the
+    !! expansion (see @ref resolve_separators), and `#` ignores it.
+    !! @private
+    character(*), parameter :: SEPARATOR = achar(6)
 
     !> Construct a new macro definition.
     !!
@@ -526,12 +535,14 @@ contains
         end if
         if (k <= 1) k = len(line) + 1
         call expand_macros_internal(expanded, line(:k - 1), macros)
+        call resolve_separators(expanded)
         ! Checked on the final text: a call left open by an intermediate
         ! expansion may have been completed by the rest of the line.
         call open_call_to(unclosed_name, expanded, macros)
         unclosed = len(unclosed_name) > 0
 
         if (.not. keep) call remove_marks(expanded)
+        expanded = trim(expanded)
 
         ! A call left open is completed by the next line only if the line
         ! is continued: with '&', or always with implicit continuation.
@@ -562,7 +573,7 @@ contains
             type(string), allocatable :: arg_expanded(:)   ! Arguments fully expanded, when needed
             integer :: c, i, j, k, n, nout, nva, pos, start, arg_start, nargs
             integer :: m_end, token1_start, token2_stop, last, va_start, bracket_level
-            logical :: isopened, replaced, has_procedure
+            logical :: isopened, has_procedure
             character :: ch, quote, aquote
 
             expanded = line
@@ -581,7 +592,6 @@ contains
             ! before the rest of the line, so its cost does not depend on the
             ! length of the line.
             isopened = .false.
-            replaced = .false.
             call move_alloc(expanded, buf)
             last = len(buf)
             nout = 0
@@ -799,10 +809,16 @@ contains
                                 if (len(arg_values(k)%chars) == 0) call append(subst, ns, PLACEMARKER)
                             else
                                 call expand_argument(arg_expanded(k), arg_values(k), macros)
-                                call append(subst, ns, arg_expanded(k)%chars)
+                                n = len(arg_expanded(k)%chars)
+                                if (c1 <= l) then
+                                    if (temp(c1:c1) == ' ') n = len_trim(arg_expanded(k)%chars)
+                                end if
+                                word = arg_expanded(k)%chars(:n)
+                                call separate(word, subst(:ns), temp(c1:l))
+                                call append(subst, ns, word)
                             end if
                         end do
-                        temp = trim(subst(:ns))
+                        temp = subst(:ns)
                     end block argbck
 
                     ! Handle concatenation (##) first with immediate substitution
@@ -844,7 +860,7 @@ contains
                                 end if
 
                                 suffix = ''
-                                token2 = adjustl(temp(k:))
+                                token2 = temp(k + verify(temp(k:), ' ') - 1:)
                                 token2_stop = index(token2, ' ')
                                 if (token2_stop > 0) then
                                     suffix = token2(token2_stop:)
@@ -852,7 +868,7 @@ contains
                                 end if
 
                                 ! Concatenate, replacing the full 'token1 ## token2' pattern
-                                temp = trim(prefix // trim(token1) // trim(token2) // suffix)
+                                temp = prefix // trim(token1) // trim(token2) // suffix
                             end if
                         end do
                     end block
@@ -863,6 +879,7 @@ contains
                     ! Substitute __VA_OPT__ and __VA_ARGS__
                     vabck: block
                         integer :: p0, q, lvl
+                        logical :: raw
 
                         if (macros(i)%is_variadic) then
                             ! __VA_OPT__(content) gives content when variable
@@ -896,7 +913,9 @@ contains
                                 else
                                     token1 = ''
                                 end if
-                                prefix = trim(temp(:pos - 1))
+                                prefix = temp(:pos - 1)
+                                call skip_blank(token1, prefix, temp, q)
+                                call separate(token1, prefix, temp(q + 1:))
                                 temp = prefix // token1 // temp(q + 1:)
                                 p0 = len(prefix) + len(token1) + 1
                             end do
@@ -920,19 +939,24 @@ contains
                                 pos = p0 + pos - 1
                                 q = pos + len('__VA_ARGS__')
                                 part = va_expanded(:nva)
+                                raw = .false.
                                 if (pos > 1) then
                                     if (temp(pos - 1:pos - 1) == RAWARG) then
                                         part = va_args
+                                        raw = .true.    ! pasted by '##'
                                         pos = pos - 1
                                     else if (temp(pos - 1:pos - 1) == STRARG) then
                                         call stringize(part, buf(va_start:m_end - 1))
                                         pos = pos - 1
                                     end if
                                 end if
-                                temp = temp(:pos - 1) // part // temp(q:)
+                                prefix = temp(:pos - 1)
+                                q = q - 1
+                                call skip_blank(part, prefix, temp, q)
+                                if (.not. raw) call separate(part, prefix, temp(q + 1:))
+                                temp = prefix // part // temp(q + 1:)
                                 p0 = pos + len(part)
                             end do
-                            temp = trim(temp)
                         end if
                     end block vabck
 
@@ -944,8 +968,8 @@ contains
                     ! Scan from the replacement: it is already expanded, but it may
                     ! end with the name of a function-like macro whose arguments are
                     ! in the rest of the line.
-                    call put_back(buf, nout, c, last, m_end + 1, trim(temp))
-                    replaced = .true.
+                    call separate(temp, buf(:nout), buf(m_end + 1:last))
+                    call put_back(buf, nout, c, last, m_end + 1, temp)
                     if (.not. has_procedure) has_procedure = names_procedure(temp)
                 else
                     m_end = start - 1
@@ -956,8 +980,8 @@ contains
                     macros(i)%expanding = .true.
                     call expand_macros_internal(temp, trim(macros(i)%value), macros)
                     macros(i)%expanding = .false.
-                    call put_back(buf, nout, c, last, m_end + 1, trim(temp))
-                    replaced = .true.
+                    call separate(temp, buf(:nout), buf(m_end + 1:last))
+                    call put_back(buf, nout, c, last, m_end + 1, temp)
                     if (.not. has_procedure) has_procedure = names_procedure(temp)
                     if (has_procedure) call update_func_macro(buf(:nout) // buf(c:last), macros)
                 end if
@@ -967,7 +991,6 @@ contains
             else
                 expanded = buf(:nout)
             end if
-            if (replaced) expanded = trim(expanded)
             ! Drop the trailing comment of a line that takes part in a
             ! continuation (its code ends with '&', or starts with '&'), so the
             ! stitched line does not carry a comment into its middle. Only a
@@ -1005,9 +1028,28 @@ contains
             c = c + n
         end subroutine
 
+        !> Move `q`, the last character of `text` replaced by `new`, over the
+        !! blank that follows when `new` vanishes between two blanks: only one
+        !! of them separates the remaining tokens.
+        pure subroutine skip_blank(new, before, text, q)
+            character(*), intent(in) :: new
+            character(*), intent(in) :: before
+            character(*), intent(in) :: text
+            integer, intent(inout)   :: q
+            !private
+            integer :: n
+
+            n = len(before)
+            if (len_trim(new) > 0 .or. n == 0 .or. q >= len(text)) return
+            if (before(n:n) == ' ' .and. text(q + 1:q + 1) == ' ') q = q + 1
+        end
+
         !> Replace the start of the text still to scan, up to `next` (excluded),
         !! by `text`. The gap before it grows when needed, and always leaves
         !! room for one more character.
+        !!
+        !! A blank at the end of `text` separates its last token from the next
+        !! one (`q + a` with an empty `a`): it is kept, unless a blank follows.
         !! @private
         subroutine put_back(buf, nout, c, last, next, text)
             character(:), allocatable, intent(inout)    :: buf
@@ -1018,20 +1060,24 @@ contains
             character(*), intent(in)                    :: text
             !private
             character(:), allocatable :: tmp
-            integer :: shift
+            integer :: shift, n
 
-            if (next - 1 - nout <= len(text)) then
-                shift = len(buf) + len(text) + 64
+            n = min(len_trim(text) + 1, len(text))
+            if (next <= last) then
+                if (buf(next:next) == ' ') n = len_trim(text)
+            end if
+            if (next - 1 - nout <= n) then
+                shift = len(buf) + n + 64
                 allocate(character(len(buf) + shift) :: tmp)
                 tmp(:nout) = buf(:nout)
                 tmp(next + shift:last + shift) = buf(next:last)
                 call move_alloc(tmp, buf)
                 last = last + shift
-                c = next + shift - len(text)
+                c = next + shift - n
             else
-                c = next - len(text)
+                c = next - n
             end if
-            buf(c:c + len(text) - 1) = text
+            buf(c:c + n - 1) = text(:n)
         end subroutine
 
         !> Expand a macro argument on its own, unless it is already done.
@@ -1101,6 +1147,87 @@ contains
 
         call remove_char(text, NOEXPAND)
     end subroutine
+
+    !> Whether two texts written side by side would join their last and first
+    !! tokens: two words or numbers (`q` and `z`), or two operators that make
+    !! another one (`*` and `*`, `/` and `=`).
+    !! @private
+    pure logical function would_paste(left, right) result(res)
+        character(*), intent(in) :: left
+        character(*), intent(in) :: right
+        !private
+        character :: a, b
+
+        res = .false.
+        if (len(left) == 0 .or. len(right) == 0) return
+        a = left(len(left):)
+        b = right(1:1)
+        if (a == ' ' .or. b == ' ') return
+        if (.not. is_boundary(a)) then
+            res = .not. is_boundary(b)
+            ! 1 and .5, but not 1 and .eq.
+            if (b == '.' .and. len(right) > 1) res = is_digit(a) .and. is_digit(right(2:2))
+            return
+        end if
+        select case (b)
+        case ('=')
+            res = index('=/<>!', a) > 0
+        case ('>')
+            res = index('>=-', a) > 0
+        case ('+', '-', '*', '/', '<', ':', '|', '&')
+            res = a == b
+        end select
+    contains
+        pure logical function is_digit(ch)
+            character, intent(in) :: ch
+
+            is_digit = ch >= '0' .and. ch <= '9'
+        end
+    end
+
+    !> Put a @ref SEPARATOR at each end of a replacement that would otherwise
+    !! join the text next to it: tokens are only pasted by `##`.
+    !!
+    !! @param[inout] text   Replacement
+    !! @param[in]    before Text before the replacement
+    !! @param[in]    after  Text after the replacement
+    !! @private
+    pure subroutine separate(text, before, after)
+        character(:), allocatable, intent(inout)    :: text
+        character(*), intent(in)                    :: before
+        character(*), intent(in)                    :: after
+
+        if (len(text) == 0) then
+            if (would_paste(before, after)) text = SEPARATOR
+            return
+        end if
+        if (would_paste(before, text)) text = SEPARATOR // text
+        if (would_paste(text, after)) text = text // SEPARATOR
+    end
+
+    !> Replace each @ref SEPARATOR by a blank, or remove it when the tokens
+    !! around it cannot be joined any more.
+    !! @private
+    pure subroutine resolve_separators(text)
+        character(:), allocatable, intent(inout) :: text
+        !private
+        integer :: i, n
+
+        n = index(text, SEPARATOR)
+        if (n == 0) return
+        n = n - 1
+        do i = n + 1, len(text)
+            if (text(i:i) == SEPARATOR) then
+                if (.not. would_paste(text(:n), text(i + 1:))) cycle
+                n = n + 1
+                text(n:n) = ' '
+            else
+                n = n + 1
+                text(n:n) = text(i:i)
+            end if
+        end do
+        text = text(:n)
+    end
 
     !> Remove every occurrence of a character from a text.
     !! @private
@@ -1394,6 +1521,7 @@ contains
                 gap = .true.
                 cycle
             end if
+            if (arg(i:i) == SEPARATOR) cycle
             if (gap .and. n > 1) call append(res, n, ' ')
             gap = .false.
             if (arg(i:i) == '"' .or. arg(i:i) == "'") then

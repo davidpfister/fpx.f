@@ -51,7 +51,7 @@ This project aims at providing a *simple*, *embeddable*, *open-source* preproces
 - For loop `#for`, `#endfor`
 - variadic macros with `__VA_ARGS__`, and `__VA_OPT__`, 
 - build-in macros as `__LINE__`, `__FILE__`, `__FILENAME__`, `__TIME__`, `__DATE__`, `__TIMESTAMP__`
-- stringification `#` and concatenation `##`
+- stringification `#` and concatenation `##`. Tokens are joined by `##` only: with `#define ID(a) a`, `ID(x)y` gives `x y`, as in standard C, and not `xy` as with `cpp -traditional` (used by `gfortran -cpp`)
 - and more...       
 <!-- GETTING STARTED -->
 ## Installation
@@ -73,7 +73,7 @@ The following compilers are tested on the default branch of _fpx.f_ by the [CI w
 
 </center>
 
-- a preprocessor. _fpx.f_ uses some preprocessor macros. It is known to work both with intel `fpp` and `cpp`. The goal is for `fpx` to preproces itself at some point. In particular, the console line application uses the header file ['app.inc'](https://github.com/davidpfister/fortiche/tree/master/src/app) from the ['fortiche'](https://github.com/davidpfister/fortiche) repo. 
+- a preprocessor. _fpx.f_ uses some preprocessor macros. It is known to work both with intel `fpp` and `cpp`. `fpx` can also preprocess itself (see [Bootstrapping](#bootstrapping)). In particular, the console line application uses the header file ['app.inc'](https://github.com/davidpfister/fortiche/tree/master/src/app) from the ['fortiche'](https://github.com/davidpfister/fortiche) repo. 
 
 Unit test rely on the the header file [`assertion.inc`](https://github.com/davidpfister/fortiche/tree/master/src/assertion). Since the whole framework fits in a single file, it has been added directly to the repo. 
 
@@ -132,6 +132,18 @@ On Windows, from Git Bash, gfortran from MSYS2 may stop with an internal compile
    export PATH="/c/msys64/mingw64/bin:$PATH"
 ```
 PowerShell and the Windows command prompt are not affected.
+
+On Windows, prefer a gfortran that uses the MSVCRT runtime (the `mingw64` environment of MSYS2, or the `msvcrt` archives of [mingw-builds](https://github.com/niXman/mingw-builds-binaries/releases)). With the UCRT runtime (`ucrt64`, `ucrt`), any program built with a gfortran older than 17 may crash at random when it reads or writes formatted files ([GCC PR 128183](https://gcc.gnu.org/PR128183)).
+
+#### Bootstrapping
+
+`fpx` preprocesses its own sources, which closes the bootstrapping problem: once a first `fpx` is built, no other preprocessor is needed. The sources it produces compile without `-cpp`, and the `fpx` built from them passes the same tests and preprocesses the sources again with the same result.
+
+For instance, to preprocess one file of the library on Windows for gfortran:
+```bash
+   fpx -D_WIN32 -D_FPM -D__GFORTRAN__=1 -Iinclude -o parser.f90 src/parser.f90
+```
+`_WIN32` is for Windows only. `fpx` does not define the macros of the compilers: `__GFORTRAN__` has to be given when the result is compiled with gfortran. The application (_app/main.f90_) also takes its version from `_VERSION_MAJOR`, `_VERSION_MINOR` and `_VERSION_PATCH`, as set in _fpm.toml_.
 
 #### Build with Visual Studio 2019
 

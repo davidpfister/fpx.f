@@ -36,9 +36,25 @@ jobs:
 
       - uses: fortran-lang/setup-fortran@v1
         id: setup-fortran
+        if: runner.os != 'Windows'
         with:
           compiler: ${{ matrix.toolchain.compiler }}
           version: ${{ matrix.toolchain.version }}
+
+      # setup-fortran gives a gfortran that uses the UCRT runtime. Until GCC 17,
+      # its formatted reads and writes use freed memory with that runtime, and
+      # may crash at random (https://gcc.gnu.org/PR128183). The MSVCRT build of
+      # the same compiler does not crash.
+      - name: Set up gfortran (Windows)
+        if: runner.os == 'Windows'
+        env:
+          URL: https://github.com/niXman/mingw-builds-binaries/releases/download/15.2.0-rt_v13-rev1/x86_64-15.2.0-release-posix-seh-msvcrt-rt_v13-rev1.7z
+          SHA256: cd21f5b1fd07ca87aa02c6c48537eb8791a441393ca03f1b88ebce53987512c1
+        run: |
+          cd "$(cygpath -u "$RUNNER_TEMP")"
+          curl -fsSL --retry 3 -o gcc.7z "$URL"
+          echo "$SHA256  gcc.7z" | sha256sum -c -
+          7z x -y -ogcc-msvcrt gcc.7z > /dev/null
 
       # fpm >= 0.13 is required for the platform feature of fpm.toml
       - uses: fortran-lang/setup-fpm@v7
@@ -47,4 +63,12 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Test
-        run: fpm test --compiler "${{ steps.setup-fortran.outputs.fc }}"
+        env:
+          FC: ${{ steps.setup-fortran.outputs.fc || 'gfortran' }}
+        run: |
+          # First on the PATH: the tests load the DLLs of the compiler from there
+          if [ "$RUNNER_OS" = Windows ]; then
+            export PATH="$(cygpath -u "$RUNNER_TEMP")/gcc-msvcrt/mingw64/bin:$PATH"
+            gfortran --version
+          fi
+          fpm test --compiler "$FC"

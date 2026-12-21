@@ -12,7 +12,7 @@ z = "p,q" // 'r,(s'
 w = f(1, 2) + g()
 ! __VA_OPT__ without __VA_ARGS__, and with nested parentheses (B27)
 v1 = f(1 0)
-v2 = f(1, 0)
+v2 = f(1 , 0)
 o1 = h()
 o2 = h((3))
 ! Macros after string literals (B49)

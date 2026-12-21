@@ -1,0 +1,12 @@
+! Names built by nested calls in a loop: CAT expands its arguments before
+! CAT_ pastes them
+v_integer4_x = integer4 + integer 4 + f(1)4
+
+v_integer8_x = integer8 + integer 8 + f(1)8
+
+
+v_real4_x = real4 + real 4 + f(1)4
+
+v_real8_x = real8 + real 8 + f(1)8
+
+

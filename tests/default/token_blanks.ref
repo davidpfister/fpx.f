@@ -1,0 +1,25 @@
+! Regression test: the blanks that separate two tokens are kept when an
+! argument is empty or a replacement ends
+integer x
+v1 = [q c ]
+v2 = [q b c 1]
+w1 = q 1
+w2 = q ;
+! The end of a replacement is the end of a token
+i1 = q +r
+i2 = 1+2
+! Blanks inside strings made by '#'
+s1 = "(q + z)"
+s2 = "[q + ]"
+s3 = "(q + 1)"
+! No blank is added at the end of a line, nor doubled
+t1 = q +
+t2 = q + z
+! Tokens are joined by '##' only
+j1 = q z // q _t // q 7 // q%x // q(1)
+j2 = - -1 // x* * // 1- -1 // + + // 1E+1 0
+j3 = / = // 1 .5 // 1.eq.2 // 'a''b'
+s4 = "qz" // "--1"
+c1 = qz // CAT(q, z)4 // CAT(CAT(a, b), c)d
+c2 = q-1 // - -1
+if = ok

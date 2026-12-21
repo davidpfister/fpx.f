@@ -1,6 +1,7 @@
 #define NUMERICS [integer, real]
 #define KINDS [4,8]
-#define CONCAT(a, b) a##b
+#define CONCAT_(a, b) a##b
+#define CONCAT(a, b) CONCAT_(a, b)
 
 #for T in NUMERICS
 #for K in KINDS
