@@ -201,6 +201,8 @@ console(main)
                     global%extra_macros = .true.
                 case ('-std')
                     global%support_forloop = .false.
+                    global%uppercase_directives = .false.
+                    global%block_comments = .false.
                     global%extra_macros = .false.
                     global%support_dollar_insert = .false.
                     global%implicit_continuation = .false.

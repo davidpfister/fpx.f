@@ -7,5 +7,8 @@ print *, 'it''s /* not a comment */'
 c = 1 + 2
 d = 4
 + 5
-e = 6 ! don't stop
+e = 6 ! don't /* x */ stop
 directive_ok = 1
+y = 7 + "/* c */"
+! see src/*.f90
+z = 1

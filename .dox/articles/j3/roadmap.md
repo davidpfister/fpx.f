@@ -55,7 +55,9 @@ not conform.
 |Area|Rules|Remarks|
 |:---|:----|:------|
 |Directive lines|li11, ws01, ws02, li15, li17, li19, li21|Blanks around `#`; `\` continuation; no length limit; a file ending with `\` is reported.|
-|Comments on directive lines|co01, co07, co08, co09|`/* */` becomes a space; `//` and `!` are kept (`!` is the C *not* in `#if`).|
+|Directive names|di00, cs01, nd02, nd20|The name is the whole word after `#`: `#elseif` is not `#else`. Any other name is ignored with a warning, except the line markers of other preprocessors (`# 12 "file"`), which are dropped silently. Upper-case names are accepted, with a warning, outside `--std` only.|
+|Comments on directive lines|co01, co05, co07, co08, co09|`/* */` becomes a space; `//` and `!` are kept (`!` is the C *not* in `#if`). With `--std`, a comment left open at the end of the line is an error, and ends there.|
+|C comments on source lines|cm07|With `--std`, `/* */` is ordinary text on a source line. See section 6 for the other modes.|
 |Case and token boundaries|cs03, cs05, ws03, ws07|Macro names are case-sensitive and matched on whole identifiers.|
 |Macros in Fortran comments|dfc40, ge01|Macros are expanded in comments and in `!$omp`, `!$acc` lines.|
 |Character literals|25-114r2 4.5|No expansion inside `'...'` and `"..."`.|
@@ -84,10 +86,6 @@ program is accepted without a message.
 
 |Id|Rules|Input|fpx|Papers|Kind|
 |:-|:----|:----|:--|:-----|:---|
-|D1|di00|`#errors are fine`<br>`#definex 1`<br>`#elseif 1`|Directive names are matched as prefixes: `#error` with the text `s are fine`; `#define x 1`; `#else`.|Only an exact directive name is a directive; the others are processor-dependent directives (nd02).|Changes output|
-|D2|cs01|`#DEFINE A 1`|Defines `A`.|Directive names are case-sensitive and lower case: `#DEFINE` is a processor-dependent directive.|Changes output|
-|D3|cm07|`x = 1 /* c */ + 2`|`x = 1 + 2`|`/* */` is not a comment on Fortran source lines; the line is unchanged.|Changes output|
-|D4|co05|`#define A 1 /* two`<br>`  lines */ 2`|The comment goes on to the next line.|A comment on a directive line ends with the line unless the line ends with `\`.|Missing diagnostic|
 |D12|in18|`#define HDR "b.inc"`<br>`#include HDR`|"Malformed #include directive"|The macro is expanded, then the directive is one of the first two forms.|Changes output|
 |D13|in26, in28|A file that includes itself behind an include guard|"Recursive include detected" at the first level.|Allowed up to a processor-defined nesting limit.|Changes output|
 |D14|ic01-ic12, rs07, ag19|`include 'b.inc'` (Fortran `INCLUDE` line), also one produced by a macro|Passed to the output unchanged.|Replaced by the preprocessed text of the file, as `#include`; an `INCLUDE` produced by macro expansion is honored.|Changes output|
@@ -107,26 +105,24 @@ Each step comes with regression tests in `tests/`, named after the rule
 codes, and removes its row from section 3.2. Once a phase is done, its
 rows move to section 3.1.
 
-### Phase 1: directive recognition and C comments (D1-D4)
+### Phase 1: directive recognition and C comments (D1-D4), done
 
-Small changes in the parser, with a large effect: today a typo or a
-directive of another tool can be read as a different directive.
+Tests: `tests/default/directive_names.F90`,
+`tests/default/block_comments.F90` and `test_directive_names` in
+`tests/test_logging.f90`.
 
-1. **Exact directive names (D1, D2).** In `process_line`
-   (`src/parser.f90`), read the directive name as a whole identifier
-   after `#` and compare it, case-sensitively, with the lower-case names
-   of 25-142r2 section 3. Any other name is a processor-dependent
-   directive (nd20): ignore it, with a warning outside skipped groups.
-   Upper-case directives (`#IFDEF`) are found in older code: accept them
-   outside `--std` with a warning, and treat them as unknown directives
-   with `--std`.
-2. **C comments only on directive lines (D3).** Apply
-   `strip_block_comments` to directive lines only. A comment opened on a
-   source line no longer runs over the next lines, which also removes the
-   "Unterminated comment at end of file" error for source lines.
-3. **Comments that end with the line (D4).** On a directive line, a
-   `/*` without `*/` before the end of the logical line (after `\`
-   joining) is an error; the comment is closed at the end of the line.
+1. **Exact directive names (D1, D2).** Done: `directive_keyword` in
+   `src/parser.f90` reads the whole name. Upper-case names
+   (`global%uppercase_directives`) are accepted with a warning outside
+   `--std`, as they are found in older code.
+2. **C comments only on directive lines (D3).** Done for `--std`
+   (`global%block_comments` off). The other modes still remove them from
+   every line: headers shared with C (`config.h`, `assertion.inc`) have
+   comments of several lines, which would otherwise end up in the Fortran
+   output. In all modes, a Fortran comment no longer opens a C comment
+   (`! see src/*.f90`).
+3. **Comments that end with the line (D4).** Done for `--std`, with the
+   same setting.
 
 ### Phase 2: macro arguments and expansion (D5-D11), done
 
@@ -233,6 +229,11 @@ watch:
   fixed, `#format` or `#foreach` will no longer be read as `#for`.
 - `__FILENAME__`, `__TIMESTAMP__`, `__FUNC__`, `__COMPILER__`, `__FPX__`:
   reserved names (pm00, pm01).
+- Upper-case directive names (`#IFDEF`): accepted with a warning.
+- C comments on source lines and over several lines: removed, as
+  `gfortran -cpp` does, for the headers shared with C. It can change the
+  text of a conforming program only if it has `/*` outside a character
+  literal and a Fortran comment.
 - `${NAME}` substitution: it can change the text of a conforming
   program, as macros are also expanded in comments (`! costs ${x}`). It
   stays off with `--std`.

@@ -409,6 +409,60 @@ TESTPROGRAM(test_logging)
         EXPECT_STREQ(trim(line), 'f = "source_name.F90"')
     END_TEST
 
+    ! Directive names are matched as whole words, in lower case (J3 di00,
+    ! cs01); a comment ends with the directive line (J3 co05), and
+    ! C comments are ordinary text elsewhere (J3 cm07), as set by --std.
+    TEST('test_directive_names')
+        use fpx_logging
+        use fpx_parser, only: preprocess
+        use fpx_global, only: global
+        use test_utils, only: getlines
+
+        character(*), parameter :: src(10) = [character(32) :: &
+                '#errors are fine', &       ! unknown
+                '#if 0', &
+                '#unknown', &               ! skipped: no message
+                '#define X /' // '* open', & ! skipped: no message
+                '#endif /' // '* open', &   ! error
+                'a = 1', &
+                '#DEFINE X 2', &            ! upper case
+                '# 12 "file.f90"', &        ! line marker: no message
+                'b = X /' // '* c *' // '/ + 3', &
+                'c = 4 /' // '* d']
+        character(256), allocatable :: lines(:)
+        type(diagnostic_counts) :: counts
+        logical :: verbose_saved, upper_saved, comments_saved
+        integer :: k, u
+
+        open(newunit=u, file='names.F90', status='replace', action='write')
+        do k = 1, size(src)
+            write(u, '(A)') trim(src(k))
+        end do
+        close(u)
+        verbose_saved = verbose; verbose = .false.
+        upper_saved = global%uppercase_directives
+        comments_saved = global%block_comments
+        global%block_comments = .false.
+        do k = 1, 2
+            global%uppercase_directives = k == 1
+            call preprocess('names.F90', 'names.out', counts)
+            call getlines('names.out', lines, keepall=.true.)
+            EXPECT_EQ(counts%errors, 1)
+            EXPECT_EQ(counts%warnings, 2)
+            EXPECT_EQ(size(lines), 3)
+            if (size(lines) == 3) then
+                EXPECT_STREQ(trim(lines(1)), 'a = 1')
+                EXPECT_STREQ(trim(lines(2)), merge('b = 2', 'b = X', k == 1) // ' /' // '* c *' // '/ + 3')
+                EXPECT_STREQ(trim(lines(3)), 'c = 4 /' // '* d')
+            end if
+        end do
+        global%uppercase_directives = upper_saved
+        global%block_comments = comments_saved
+        verbose = verbose_saved
+        open(newunit=u, file='names.F90', status='old'); close(u, status='delete')
+        open(newunit=u, file='names.out', status='old'); close(u, status='delete')
+    END_TEST
+
     ! Runs share no state: sources preprocessed by the threads of an OpenMP
     ! loop (serially when OpenMP is off) give the same output and the same
     ! diagnostic counts as when they are preprocessed one after the other.
@@ -447,7 +501,7 @@ TESTPROGRAM(test_logging)
             write(u, '(A)') '#elif N % 3 == 0'
             write(u, '(A)') '#warning "multiple of three"'
             write(u, '(A)') '#endif'
-            write(u, '(A)') '/* open comment'
+            write(u, '(A)') '#undef N /' // '* open comment'
             close(u)
         end do
 
@@ -474,7 +528,7 @@ TESTPROGRAM(test_logging)
             end do
             EXPECT_EQ(counts(i)%errors, ref_counts(i)%errors)
             EXPECT_EQ(counts(i)%warnings, ref_counts(i)%warnings)
-            ! the unterminated comment, plus the #error of multiples of five
+            ! the comment left open, plus the #error of multiples of five
             EXPECT_EQ(counts(i)%errors, merge(2, 1, mod(i, 5) == 0))
             EXPECT_EQ(counts(i)%warnings, merge(1, 0, mod(i, 3) == 0 .and. mod(i, 5) /= 0))
             open(newunit=u, file=dst(i), status='old')

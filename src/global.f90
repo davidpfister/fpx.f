@@ -61,6 +61,15 @@
 !! - `support_forloop`
 !!   Enables support for the non-standard `#for` / `#endfor` directives.
 !!
+!! - `uppercase_directives`
+!!   Accepts directive names written in upper case (`#IFDEF`), which the
+!!   standard does not recognize.
+!!
+!! - `block_comments`
+!!   Removes C comments from every line, and lets them run over several
+!!   lines. The standard only recognizes them on directive lines, where
+!!   they end with the line.
+!!
 !! - `disable_continuation`
 !!   Disables explicit Fortran continuation handling using trailing `&`.
 !!
@@ -178,6 +187,8 @@ module fpx_global
         logical, public                     :: extra_macros = .true.  !< Enable non-standard predefined macros such as `__FILE__`, `__LINE__`, `__FUNC__`, and `__TIMESTAMP__`.
         logical, public                     :: interactive = .false.  !< Enable interactive REPL mode.
         logical, public                     :: support_forloop = .true.  !< Enable support for `#for` and `#endfor`.
+        logical, public                     :: uppercase_directives = .true.  !< Accept directive names in upper or mixed case (`#IFDEF`).
+        logical, public                     :: block_comments = .true.  !< Recognize C comments on every line, over several lines.
         logical, public                     :: disable_continuation = .false.  !< Disable explicit continuation using trailing `&`.
         logical, public                     :: support_dollar_insert = .true.  !< Enable `${NAME}` placeholder substitution.
         logical, public                     :: is_standalone = .false. !< Enable fpx as standalone preprocessor. .false. if used as a library

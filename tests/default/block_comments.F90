@@ -13,4 +13,8 @@ ends here */ + 5
 e = 6 ! don't /* x */ stop
 #if X /* comment in directive */ == 1
 directive_ok = 1
-#endif
+#endif /* */ /* two comments */
+#/* between */define/**/Y /* a */ 7 /* b */ + "/* c */"
+y = Y
+! see src/*.f90
+z = X

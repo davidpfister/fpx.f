@@ -60,14 +60,14 @@ TESTPROGRAM(test_default)
 #endif
     end block
 
-    ! Regression test for B16: a file that ends inside a block comment, a
+    ! Regression test for B16: a file that ends with an open comment, a
     ! #for block or a conditional block does not affect the next call.
     TEST('state_reset_between_calls')
         use fpx_parser
         use fpx_logging, only: verbose
 
         character(*), parameter :: unclosed(3) = [character(32) :: &
-                'x = 1|/' // '* never closed', &
+                'x = 1|#undef X /' // '* never closed', &
                 '#for i in [1,2]|loop_${i}', &
                 'y = 2|#ifdef UNDEFINED_NAME']
         character(*), parameter :: scratch(4) = [character(16) :: 'state_first.F90', &

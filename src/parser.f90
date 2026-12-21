@@ -9,7 +9,7 @@
 !! - `#include` with proper path resolution and recursion guard
 !! - Conditional compilation: `#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`
 !! - Non-standard `#for` directive
-!! - C-style `/* ... */` comments (nestable aware)
+!! - C-style `/* ... */` comments (on directive lines only when `global%block_comments` is off)
 !! - Macro expansion with argument substitution and stringification (`#`) / token-pasting (`##`)
 !! - Interactive REPL mode when reading from stdin
 !! - Multiple entry points for file-to-file, unit-to-unit, etc.
@@ -539,7 +539,11 @@ contains
         character(:), allocatable :: text
         integer :: pos
 
-        call strip_block_comments(text, line, in_cmt)
+        if (global%block_comments) then
+            call strip_block_comments(text, line, in_cmt, pos)
+        else
+            text = line
+        end if
         pos = comment_start(text)
         if (pos > 0) text = text(:pos - 1)
         res = trim(adjustl(text))
@@ -673,8 +677,9 @@ contains
 
     !> Process a single (possibly continued) line - handles directives and macro expansion
     !! Responsibilities:
-    !! - Strip or terminate C-style block comments (`/* ... */`)
     !! - Detect and delegate preprocessor directives (`#define`, `#include`, conditionals, etc.)
+    !! - Remove the C comments (`/* ... */`). When `global%block_comments` is off (`--std`), they are only
+    !!   recognized on directive lines, and end with the line; elsewhere they are ordinary text.
     !! - Perform macro expansion when the line is in an active conditional block
     !! - Return whether the next line should be stitched (for Fortran `&` continuation inside macros)
     !! This routine acts as the dispatcher for all preprocessing
@@ -683,6 +688,12 @@ contains
     !! Directives are interpreted immediately, whereas ordinary
     !! lines undergo macro expansion only when the current
     !! conditional compilation state is active.
+    !!
+    !! The name of a directive is the whole word after `#`: `#elseif` is not
+    !! `#else`. Any other name than those of fpx is reported with a warning
+    !! and ignored, as is a name in upper case when
+    !! `global%uppercase_directives` is off (`--std`).
+    !!
     !! @param[in]    current_line Input line (already continued and trimmed)
     !! @param[in]    ounit        Output unit (used only for diagnostics inside called routines)
     !! @param[in]    filepath     Current file name (for error messages)
@@ -709,81 +720,131 @@ contains
         logical, intent(out)                    :: stch
         type(run_state), intent(inout), target  :: st
         !private
-        character(:), allocatable :: trimmed_line
-        logical :: active
-        integer :: n
+        character(:), allocatable :: trimmed_line, name
+        logical :: active, folded, in_comment
+        integer :: n, opened
         type(context) :: ctx
 
         rst = ''; stch = .false.
-        call strip_block_comments(trimmed_line, trim(adjustl(current_line)), st%in_block_comment)
-        trimmed_line = trim(adjustl(trimmed_line))
+        opened = 0
+        if (global%block_comments) then
+            call strip_block_comments(trimmed_line, trim(adjustl(current_line)), st%in_block_comment, n)
+            trimmed_line = trim(adjustl(trimmed_line))
+        else
+            trimmed_line = trim(adjustl(current_line))
+            if (head(trimmed_line) == '#') then
+                in_comment = .false.
+                call strip_block_comments(trimmed_line, trim(adjustl(current_line)), in_comment, opened)
+            end if
+        end if
         n = len(trimmed_line); if (n == 0) return
 
         active = is_active(st%cond)
-        ctx = context(trimmed_line, linenum, filepath)
-        ctx%counts => st%counts
         if (head(trimmed_line) == '#') then
+            call directive_keyword(name, trimmed_line, folded)
+            ctx = context(trimmed_line, linenum, filepath)
+            ctx%counts => st%counts
+            if (opened > 0 .and. (active .or. is_conditional(name))) then
+                ! The comment ends with the line, as nothing continues it
+                call report(diagnostic_report(LEVEL_ERROR, &
+                        message='Unterminated comment', &
+                        label=label_type('Comment not closed at the end of the directive line', opened, 2), &
+                        source=trim(filepath)), &
+                        trim(adjustl(current_line)), linenum, counts=st%counts)
+            end if
+            if (folded .and. active .and. .not. st%in_loop_directive) then
+                call report(diagnostic_report(LEVEL_WARNING, &
+                        message='Directive name in upper case', &
+                        label=label_type('The standard only recognizes #' // name, 1, index(lowercase(trimmed_line), name) + &
+                        len(name) - 1), &
+                        source=trim(filepath)), &
+                        trimmed_line, linenum, counts=st%counts)
+            end if
             ! Directives (#if, #ifdef, ...) see the predefined macros of this
             ! line; other lines get them from expand_all.
             call update_builtin_macros(macros, ctx, global%extra_macros)
-            if (len(trimmed_line) == 1) then
-                return  !null directive
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'for') .and. global%support_forloop .and. active) then
-                ! Loops only run in active blocks, and not at all when they are
-                ! disabled (--std): #for is then an unknown directive.
-                st%in_loop_directive = .true.
-                call handle_for(ctx, macros, 'for', st%loop)
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'endfor') .and. global%support_forloop .and. active) then
-                st%in_loop_directive = .false.
-                call handle_endfor(ctx, ounit, reprocess_line, macros, 'endfor', st)
-                st%in_loop_directive = is_in_forloop(st%loop)
-            else if (st%in_loop_directive) then
+            if (len(trimmed_line) == 1) return  ! null directive
+
+            ! Loops only run in active blocks, and not at all when they are
+            ! disabled (--std): #for is then an unknown directive.
+            if (active .and. global%support_forloop) then
+                select case (name)
+                case ('for')
+                    st%in_loop_directive = .true.
+                    call handle_for(ctx, macros, 'for', st%loop)
+                    return
+                case ('endfor')
+                    st%in_loop_directive = .false.
+                    call handle_endfor(ctx, ounit, reprocess_line, macros, 'endfor', st)
+                    st%in_loop_directive = is_in_forloop(st%loop)
+                    return
+                end select
+            end if
+            if (st%in_loop_directive) then
                 rst = trimmed_line
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'define') .and. active) then
+                return
+            end if
+
+            ! The conditional directives are followed in skipped blocks as well
+            select case (name)
+            case ('if')
+                call handle_if(ctx, macros, 'if', st%cond)
+            case ('ifdef')
+                call handle_ifdef(ctx, macros, 'ifdef', st%cond)
+            case ('ifndef')
+                call handle_ifndef(ctx, macros, 'ifndef', st%cond)
+            case ('elif')
+                call handle_elif(ctx, macros, 'elif', st%cond)
+            case ('elifdef')
+                call handle_elifdef(ctx, macros, 'elifdef', st%cond)
+            case ('elifndef')
+                call handle_elifndef(ctx, macros, 'elifndef', st%cond)
+            case ('else')
+                call handle_else(ctx, st%cond)
+            case ('endif')
+                call handle_endif(ctx, st%cond)
+            end select
+            if (.not. active .or. is_conditional(name)) return
+
+            select case (name)
+            case ('define')
                 call handle_define(ctx, macros, 'define')
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'undef') .and. active) then
+            case ('undef')
                 call handle_undef(ctx, macros, 'undef')
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'warning') .and. active) then
+            case ('warning')
                 call handle_warning(ctx, macros, 'warning')
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'error') .and. active) then
+            case ('error')
                 call handle_error(ctx, macros, 'error')
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'include') .and. active) then
+            case ('include')
                 st%stitch = .false.
                 call handle_include(ctx, ounit, preprocess_unit, macros, 'include', st)
                 ! A macro call left open at the end of the included file
                 ! continues on the next lines of this file.
                 stch = st%stitch
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'line') .and. active) then
+            case ('line')
                 ! #line sets the number of the next line and, optionally, the
                 ! file name, for __LINE__, __FILE__ and diagnostics.
                 call handle_line(ctx, 'line')
                 linenum = ctx%line
                 filepath = ctx%path
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'ifdef')) then
-                call handle_ifdef(ctx, macros, 'ifdef', st%cond)
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'ifndef')) then
-                call handle_ifndef(ctx, macros, 'ifndef', st%cond)
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'elifdef')) then
-                call handle_elifdef(ctx, macros, 'elifdef', st%cond)
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'elifndef')) then
-                call handle_elifndef(ctx, macros, 'elifndef', st%cond)
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'if')) then
-                call handle_if(ctx, macros, 'if', st%cond)
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'elif')) then
-                call handle_elif(ctx, macros, 'elif', st%cond)
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'else')) then
-                call handle_else(ctx, st%cond)
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'endif')) then
-                call handle_endif(ctx, st%cond)
-            else if (starts_with(lowercase(adjustl(trimmed_line(2:))), 'pragma') .and. active) then
+            case ('pragma')
                 rst = ctx%content
-            else
-                return
-            end if
+            case default
+                ! The line markers of other preprocessors (# 12 "file") are
+                ! dropped without a message.
+                if (verify(head(name), '0123456789') == 0 .and. len(name) > 0) return
+                call report(diagnostic_report(LEVEL_WARNING, &
+                        message='Unknown directive', &
+                        label=label_type('This line is ignored', 1, len(trimmed_line)), &
+                        source=trim(ctx%path)), &
+                        ctx%content, ctx%line, counts=ctx%counts)
+            end select
         else if (active) then
             if (.not. global%expand_macros .or. is_in_forloop(st%loop)) then
                 rst = trimmed_line
             else
+                ctx = context(trimmed_line, linenum, filepath)
+                ctx%counts => st%counts
                 call expand_all_to(rst, ctx, macros, stch, global%extra_macros, global%implicit_continuation, &
                         global%support_dollar_insert, &
                         final=st%at_end_of_file .or. global%disable_continuation, keep_marks=.true.)
@@ -861,6 +922,73 @@ contains
         end subroutine
     end subroutine
 
+    !> Name of the directive of a line that starts with `#`.
+    !!
+    !! With `global%uppercase_directives`, the name of a directive written in
+    !! upper or mixed case is returned in lower case.
+    !!
+    !! @param[out] name   Whole word after `#` (letters, digits and `_`), empty
+    !!                    if something else follows
+    !! @param[in]  line   Directive line, without its comments
+    !! @param[out] folded Whether the name was put in lower case
+    !!
+    !! @ingroup group_parser
+    subroutine directive_keyword(name, line, folded)
+        character(:), allocatable, intent(out)  :: name
+        character(*), intent(in)                :: line
+        logical, intent(out)                    :: folded
+        !private
+        integer :: first, last
+
+        name = ''; folded = .false.
+        first = verify(line(2:), ' ' // achar(9))
+        if (first == 0) return
+        first = first + 1
+        last = verify(line(first:), IDENT_CHARS)
+        if (last == 0) then
+            name = line(first:)
+        else
+            name = line(first:first + last - 2)
+        end if
+        if (.not. global%uppercase_directives .or. is_directive(name)) return
+        folded = is_directive(lowercase(name))
+        if (folded) name = lowercase(name)
+    end subroutine
+
+    !> Whether a name is the one of a directive that fpx handles.
+    !!
+    !! @param[in] name Directive name
+    !!
+    !! @ingroup group_parser
+    logical function is_directive(name) result(res)
+        character(*), intent(in) :: name
+
+        select case (name)
+        case ('define', 'undef', 'include', 'line', 'error', 'warning', 'pragma')
+            res = .true.
+        case ('for', 'endfor')
+            res = global%support_forloop
+        case default
+            res = is_conditional(name)
+        end select
+    end function
+
+    !> Whether a directive opens, changes or closes a conditional block.
+    !!
+    !! @param[in] name Directive name
+    !!
+    !! @ingroup group_parser
+    pure logical function is_conditional(name) result(res)
+        character(*), intent(in) :: name
+
+        select case (name)
+        case ('if', 'ifdef', 'ifndef', 'elif', 'elifdef', 'elifndef', 'else', 'endif')
+            res = .true.
+        case default
+            res = .false.
+        end select
+    end function
+
     !> Remove the C block comments from a line.
     !!
     !! The text before and after a comment is kept, and several comments on
@@ -870,26 +998,32 @@ contains
     !!
     !! @note The comment delimiters are never written literally in this
     !! routine: the sources of fpx are themselves run through a C
-    !! preprocessor, which would take them for a comment. In a Fortran line, quotes after a
-    !! `!` comment are not string delimiters (`! don't`); in a directive line
-    !! `!` is the C operator.
+    !! preprocessor, which would take them for a comment.
+    !!
+    !! In a Fortran line, the text after `!` is a Fortran comment, where
+    !! nothing starts a C comment (`! see src/` followed by a `*`). In a
+    !! directive line `!` is the C operator.
     !!
     !! @param[in]    line   Input line
     !! @param[inout] in_cmt `.true.` when the line starts inside a comment;
     !!                      on return, `.true.` if a comment is still open
     !! @param[out]   res    The line without its comments
+    !! @param[out]   opened Position of the comment that is still open, or
+    !!                      zero (1 if it was already open)
     !!
     !! @ingroup group_parser
-    subroutine strip_block_comments(res, line, in_cmt)
+    subroutine strip_block_comments(res, line, in_cmt, opened)
         character(:), allocatable, intent(out)  :: res
         character(*), intent(in)                :: line
         logical, intent(inout)                  :: in_cmt
+        integer, intent(out)                    :: opened
         !private
         character(*), parameter :: COPEN = '/' // '*', CCLOSE = '*' // '/'
         integer :: i, n
         character :: quote
-        logical :: directive, fortran_comment
+        logical :: directive
 
+        opened = 0
         if (.not. in_cmt .and. index(line, COPEN) == 0) then
             res = line
             return
@@ -898,12 +1032,13 @@ contains
         n = len(line)
         res = ''; quote = ' '
         directive = head(line) == '#'
-        fortran_comment = .false.
+        if (in_cmt) opened = 1
         i = 1
         do while (i <= n)
             if (in_cmt) then
                 if (line(i:min(i + 1, n)) == CCLOSE) then
                     in_cmt = .false.
+                    opened = 0
                     i = i + 2
                     ! One space where the comment was, never two
                     if (len(res) > 0 .and. i <= n) then
@@ -922,12 +1057,14 @@ contains
                 if (line(i:i) == quote) quote = ' '
             else if (line(i:min(i + 1, n)) == COPEN) then
                 in_cmt = .true.
+                opened = i
                 i = i + 2
                 cycle
-            else if ((line(i:i) == '"' .or. line(i:i) == "'") .and. .not. fortran_comment) then
+            else if (line(i:i) == '"' .or. line(i:i) == "'") then
                 quote = line(i:i)
             else if (line(i:i) == '!' .and. .not. directive) then
-                fortran_comment = .true.
+                res = res // line(i:)
+                exit
             end if
             res = res // line(i:i)
             i = i + 1
