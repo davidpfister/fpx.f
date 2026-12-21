@@ -89,6 +89,7 @@ module fpx_state
         logical :: in_comment = .false.                 !< The line is a Fortran comment
         logical :: reprocess = .false.                  !< Lines are being joined
         logical :: stitch = .false.                     !< A macro call continues on the next line
+        logical :: in_call = .false.                    !< Gathering the arguments of a macro call left open
         logical :: in_block_comment = .false.           !< Inside a C block comment
         logical :: in_loop_directive = .false.          !< Inside a `#for` block
         logical :: at_end_of_file = .false.             !< Processing the lines still pending at end of file

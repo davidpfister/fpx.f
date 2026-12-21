@@ -1,0 +1,19 @@
+! Macro calls over several lines (D10: lb03, lb05, lb07; D11: ag17)
+! The blanks before a leading '&' are dropped, other leading blanks separate
+j1 = "l" + "m no"
+j2 = "mn" + "KWM"
+j3 = "V" + "[V, V]"
+j4 = "'it ! is one'" + """a,b"""
+! Arguments are gathered before they are expanded; comments are dropped
+g1 = "V" + "V" + 5 + 5 + 5
+g2 = "a" + "b" + 5 + 5
+g3 = "V, 1, 2" // "ID(a, b)"
+! A line that starts with '#' is text of the argument
+d1 = "a" + "#define X 2 + b" + 0
+! Outside of a macro call, two names are not glued either
+integer x
+KWM
+end
+! A continued line is expanded once
+real(8) :: a, b
+y = r(1+5) + r(2+5) + r(3+5) + r(4+5)

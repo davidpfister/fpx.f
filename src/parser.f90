@@ -338,10 +338,11 @@ contains
         !private
         integer :: ierr, n
         character(len(st%name)) :: parent_name
-        character(:), allocatable :: out, text
+        character(:), allocatable :: out, text, name
         integer :: parent_line
-        logical :: double_bs
+        logical :: double_bs, indented
 
+        indented = .false.
         ! An included file has its own name and line numbers (__FILE__,
         ! __LINE__, diagnostics, and the directory of its own #include).
         if (from_include) then
@@ -382,6 +383,7 @@ contains
                 st%continued_line = st%continued_line(:st%icontinuation) // trim(adjustl(st%line))
             else
                 st%continued_line = trim(adjustl(st%line))
+                indented = verify(head(st%line), ' ' // achar(9)) == 0
             end if
             n = len_trim(st%continued_line); if (n == 0) cycle
 
@@ -403,9 +405,20 @@ contains
             else
                 st%c_continue = .false.
 
-                call process_current((st%continued_line), ounit, macros, st, out)
-                st%tmp = out
+                if (st%in_call) then
+                    ! The arguments of a macro call are gathered as they are
+                    ! written, directives included, and expanded with the call.
+                    call argument_line(st%tmp, st%continued_line, st%in_block_comment)
+                else
+                    call process_current((st%continued_line), ounit, macros, st, out)
+                    st%tmp = out
+                end if
                 if (len_trim(st%tmp) == 0) cycle
+                if (st%in_call) then
+                    call join_argument(text, st%res, st%tmp, indented)
+                    call open_call_to(name, text, macros)
+                    st%stitch = global%implicit_continuation .and. len(name) > 0
+                end if
 
                 st%in_comment = head(st%tmp) == '!'
 
@@ -418,11 +431,22 @@ contains
 
                 if ((.not. global%disable_continuation) .and. (st%f_continue .or. st%stitch)) then
                     st%reprocess = .true.
-                    call concat_to(text, st%res, st%tmp)
+                    if (st%in_call) then
+                        st%in_call = len(name) > 0
+                    else
+                        call join_line(text, st%res, st%tmp, indented)
+                        call open_call_to(name, text, macros)
+                        st%in_call = len(name) > 0 .and. head(text) /= '!'
+                        if (st%in_call) then
+                            n = comment_start(text)
+                            if (n > 1) text = trim(text(:n - 1))
+                        end if
+                    end if
                     call move_alloc(text, st%res)
                 else
                     if (st%reprocess) then
                         if (.not. st%in_comment .and. head(st%res) == '!') then
+                            call remove_marks(st%res)
                             if (is_in_forloop(st%loop)) then
                                 call add_to_loop(st%loop, st%res)
                             else
@@ -430,7 +454,8 @@ contains
                             end if
                             call process_current((st%tmp), ounit, macros, st, out)
                         else
-                            call concat_to(text, st%res, st%tmp)
+                            if (.not. st%in_call) call join_line(text, st%res, st%tmp, indented)
+                            st%in_call = .false.
                             call process_current(text, ounit, macros, st, out)
                         end if
                         st%res = out
@@ -439,6 +464,8 @@ contains
                         st%res = trim(st%tmp)
                     end if
 
+                    ! Kept until here: a joined line is expanded again
+                    call remove_marks(st%res)
                     if (is_in_forloop(st%loop)) then
                         call add_to_loop(st%loop, st%res)
                     else
@@ -458,6 +485,7 @@ contains
             st%at_end_of_file = .true.
             call process_current((st%res), ounit, macros, st, out)
             st%res = out
+            call remove_marks(st%res)
             st%at_end_of_file = .false.
             if (len_trim(st%res) > 0) then
                 if (is_in_forloop(st%loop)) then
@@ -466,7 +494,7 @@ contains
                     write(ounit, '(A)') st%res
                 end if
             end if
-            st%res = ''; st%reprocess = .false.
+            st%res = ''; st%reprocess = .false.; st%in_call = .false.
         end if
         if (st%in_block_comment .and. .not. from_include) then
             call report(diagnostic_report(LEVEL_ERROR, &
@@ -491,6 +519,94 @@ contains
                     source=st%name), &
                     trim(st%line), st%iline, counts=st%counts)
         end if
+    end subroutine
+
+    !> Text that a line adds to the arguments of a macro call left open.
+    !!
+    !! The comments are removed. A line that starts with `#` is not a
+    !! directive there, but text of the argument.
+    !!
+    !! @param[out]   res    Text of the line, empty for a comment line
+    !! @param[in]    line   Input line
+    !! @param[inout] in_cmt Whether a C block comment is open
+    !!
+    !! @ingroup group_parser
+    subroutine argument_line(res, line, in_cmt)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: line
+        logical, intent(inout)                  :: in_cmt
+        !private
+        character(:), allocatable :: text
+        integer :: pos
+
+        call strip_block_comments(text, line, in_cmt)
+        pos = comment_start(text)
+        if (pos > 0) text = text(:pos - 1)
+        res = trim(adjustl(text))
+    end subroutine
+
+    !> Join a line to the arguments of a macro call left open.
+    !!
+    !! The `&` that ends the first line is removed. If the next line starts
+    !! with `&`, everything up to it is removed as well; otherwise its leading
+    !! blanks separate two tokens, and count as one blank.
+    !!
+    !! @param[out] res  Joined text
+    !! @param[in]  text Text collected so far
+    !! @param[in]  line Next line, without its comments and leading blanks
+    !! @param[in]  indented Whether the next line has leading blanks
+    !!
+    !! @ingroup group_parser
+    subroutine join_argument(res, text, line, indented)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: text
+        character(*), intent(in)                :: line
+        logical, intent(in)                     :: indented
+        !private
+        integer :: n
+
+        n = len_trim(text)
+        if (tail(text) == '&') n = n - 1
+        if (head(line) == '&') then
+            res = text(:n) // line(2:)
+        else if (.not. indented .or. in_literal(text(:n)) .or. tail(text(:n)) == '(') then
+            res = text(:n) // line
+        else
+            res = trim(text(:n)) // ' ' // line
+        end if
+    end subroutine
+
+    !> Join two lines of a continued statement.
+    !!
+    !! Same as @link fpx_string::concat_to concat_to @endlink, except that two
+    !! names separated by the leading blanks of the second line are not glued:
+    !! `integer&` then ` x` gives `integer x`.
+    !!
+    !! @param[out] res      Joined text
+    !! @param[in]  text     Text collected so far
+    !! @param[in]  line     Next line, without its leading blanks
+    !! @param[in]  indented Whether the next line has leading blanks
+    !!
+    !! @ingroup group_parser
+    subroutine join_line(res, text, line, indented)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: text
+        character(*), intent(in)                :: line
+        logical, intent(in)                     :: indented
+        !private
+        integer :: n
+
+        n = len_trim(text)
+        if (indented .and. n > 1 .and. head(text) /= '!') then
+            if (text(n:n) == '&' .and. verify(text(n - 1:n - 1), IDENT_CHARS) == 0 .and. &
+                    verify(head(line), IDENT_CHARS) == 0) then
+                if (.not. in_literal(text(:n - 1))) then
+                    res = text(:n - 1) // ' ' // line
+                    return
+                end if
+            end if
+        end if
+        call concat_to(res, text, line)
     end subroutine
 
     !> Process a line of the current file.
@@ -574,7 +690,8 @@ contains
     !! @param[inout] macros(:)    Macro table
     !! @param[out]   stch         Set to .true. if the expanded line ends with `&` (stitch next line)
     !! @param[inout] st           State of the run
-    !! @param[out]   rst          Processed line (directives removed, macros expanded)
+    !! @param[out]   rst          Processed line (directives removed, macros expanded), with
+    !!                            the markers that @link fpx_macro::remove_marks remove_marks @endlink removes
     !!
     !! @see 
     !! @link fpx_macro::expand_all expand_all @endlink
@@ -669,7 +786,7 @@ contains
             else
                 call expand_all_to(rst, ctx, macros, stch, global%extra_macros, global%implicit_continuation, &
                         global%support_dollar_insert, &
-                        final=st%at_end_of_file .or. global%disable_continuation)
+                        final=st%at_end_of_file .or. global%disable_continuation, keep_marks=.true.)
                 rst = adjustl(rst)
             end if
         end if
@@ -693,6 +810,7 @@ contains
         type(run_state), intent(inout), target  :: st
 
         call process_line(rst, current_line, ounit, filepath, linenum, macros, stch, st)
+        call remove_marks(rst)
     end subroutine
 
     !> Name of a source file as shown by `__FILE__` and in diagnostics: the

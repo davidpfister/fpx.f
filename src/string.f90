@@ -76,6 +76,7 @@ module fpx_string
             previous,     &
             concat,       &
             concat_to,    &
+            in_literal,   &
             writechk,     &
             uppercase,    &
             lowercase
@@ -775,6 +776,29 @@ contains
         if (n == 0) return
 
         res = str(n:n)
+    end function
+
+    !> Whether a text ends inside a character literal.
+    !!
+    !! @param[in] text Text to scan
+    !! @return `.true.` if a `'` or `"` literal is not closed
+    !!
+    !! @ingroup group_string
+    pure logical function in_literal(text) result(res)
+        character(*), intent(in) :: text
+        !private
+        integer :: i
+        character :: quote
+
+        quote = ' '
+        do i = 1, len(text)
+            if (quote /= ' ') then
+                if (text(i:i) == quote) quote = ' '
+            else if (text(i:i) == '"' .or. text(i:i) == "'") then
+                quote = text(i:i)
+            end if
+        end do
+        res = quote /= ' '
     end function
 
     !> Smart concatenation that removes continuation markers (&) and handles line-continuation rules.

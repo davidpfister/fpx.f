@@ -69,8 +69,8 @@ not conform.
 |`#line`|li02, li04, li20, li24|0 and values above 2147483647 are reported.|
 |`#pragma`, null and other directives|pr20, pr22, pr24, nu02, nu10, nd20|Pragmas are passed to the output; unknown directives are ignored.|
 |Predefined macros|pm01-pm03, pm10, pm15, pm20, pm30, pm40-pm42, pm50-pm52, pm61|`__LINE__`, `__FILE__`, `__DATE__` (`"Dec  9 2026"`), `__TIME__`, `__STDF__` = 1; no `__STDC__` nor `__cplusplus`; the other predefined names (`__FPX__`, `_WIN32`, ...) are in the reserved name space.|
-|Argument gathering|ag01, ag05, ag07, ag11, ag13, lb01, lb03, lb05, cm03, cm05, cm09, cm11|Commas in `( )` and `(/ /)`; comments and comment lines inside the arguments are removed; a wrong number of arguments is reported.|
-|Continued invocations|lb07 (option R)|`&` continuation inside the arguments. An invocation continued without `&` is reported, which option R allows.|
+|Argument gathering|ag01, ag03, ag05, ag07, ag11, ag13, lb01, lb03, lb05, cm03, cm05, cm09, cm11, me10|Commas in `( )`, `[ ]`, `{ }` and `(/ /)` do not separate arguments; comments and comment lines inside the arguments are removed; a wrong number of arguments is reported.|
+|Continued invocations|lb07 (option R), ag17|`&` continuation inside the arguments. The blanks before a leading `&` are removed; other leading blanks separate two tokens. A line that starts with `#` inside the arguments is text, not a directive: an `#ifdef` there is not processed. An invocation continued without `&` is reported, which option R allows.|
 |Macro arguments|st01-st03, tp02, tp03, me01, rs03, ag15|An argument is expanded on its own before it is substituted, except as an operand of `#` or `##`: `S(V)` gives `"V"`, `C(V,1)` gives `V1`, `ID(ID(1))` gives `1`. An empty operand of `##` is a placemarker: `C(z,)` gives `z`. `#` doubles each `"` and reduces the blanks between tokens to one space.|
 |Variadic macros|vm01, vm05, vo01-vo09|`__VA_ARGS__` and `__VA_OPT__`.|
 |Recursion prevention|rs01, rs05, rse01, rse02, rse05|A macro met again in its own expansion is left as it is; an expansion that looks like a directive is not one.|
@@ -88,9 +88,6 @@ program is accepted without a message.
 |D2|cs01|`#DEFINE A 1`|Defines `A`.|Directive names are case-sensitive and lower case: `#DEFINE` is a processor-dependent directive.|Changes output|
 |D3|cm07|`x = 1 /* c */ + 2`|`x = 1 + 2`|`/* */` is not a comment on Fortran source lines; the line is unchanged.|Changes output|
 |D4|co05|`#define A 1 /* two`<br>`  lines */ 2`|The comment goes on to the next line.|A comment on a directive line ends with the line unless the line ends with `\`.|Missing diagnostic|
-|D5|ag03, me10|`ASSIGN( A(1,2)[3,4], 10 )`<br>`F(foo{T1, T2})`|Commas inside `[ ]` and `{ }` separate arguments: wrong argument count.|Commas inside `[ ]` and `{ }` do not separate arguments.|Changes output|
-|D10|lb07|`MAC(l, m&` / `      n&` / `      &o, p)`|Argument `mno`.|Argument `m no`: only the `&`, the new-line and the blanks of a leading `&` are removed; the blank before `n` separates two tokens.|Changes output|
-|D11|ag17|A `#define` line between the continued arguments of an invocation|The directive is processed.|Directives are not recognized inside the arguments.|Changes output (rare)|
 |D12|in18|`#define HDR "b.inc"`<br>`#include HDR`|"Malformed #include directive"|The macro is expanded, then the directive is one of the first two forms.|Changes output|
 |D13|in26, in28|A file that includes itself behind an include guard|"Recursive include detected" at the first level.|Allowed up to a processor-defined nesting limit.|Changes output|
 |D14|ic01-ic12, rs07, ag19|`include 'b.inc'` (Fortran `INCLUDE` line), also one produced by a macro|Passed to the output unchanged.|Replaced by the preprocessed text of the file, as `#include`; an `INCLUDE` produced by macro expansion is honored.|Changes output|
@@ -131,7 +128,7 @@ directive of another tool can be read as a different directive.
    `/*` without `*/` before the end of the logical line (after `\`
    joining) is an error; the comment is closed at the end of the line.
 
-### Phase 2: macro arguments and expansion (D5-D11)
+### Phase 2: macro arguments and expansion (D5-D11), done
 
 These steps rework the expansion engine of `src/macro.f90`
 (`expand_macros_internal`), which works on text, not on tokens. D6, D7,
@@ -139,9 +136,9 @@ D8 and D9 all need the argument of each parameter to be kept in two
 forms, *raw* and *fully expanded*, which C 2023 6.10.5.1 describes and
 the current text substitution cannot express. The suggested order:
 
-1. **Brackets in arguments (D5).** In argument separation, count `[ ]`
-   and `{ }` like `( )`, outside character literals. Independent of the
-   other steps.
+1. **Brackets in arguments (D5).** Done: `[ ]` and `{ }` count like
+   `( )` when the arguments are separated.
+   Test: `tests/default/macro_brackets.F90`.
 2. **Two forms of each argument (D6, D7).** Done: each argument is
    expanded on its own, and the raw form is used next to `#` and `##`.
    Test: `tests/default/macro_operands.F90`.
@@ -152,13 +149,12 @@ the current text substitution cannot express. The suggested order:
    literal from the raw argument. Blanks inside a character literal are
    kept, as st02 retains the spelling of each token.
    Test: `tests/default/macro_operands.F90`.
-5. **Blanks at continuations (D10).** When joining the lines of an
-   invocation, remove the trailing `&` and the new-line, and the blanks
-   up to a leading `&` only when there is one; otherwise keep the blank
-   that separates the tokens.
-6. **Directives inside arguments (D11).** While an invocation is being
-   gathered, take a `#` line as text of the argument instead of running
-   it. Rare in practice; it can come last.
+5. **Blanks at continuations (D10).** Done: `join_argument` in
+   `src/parser.f90` joins the lines of an invocation.
+   Test: `tests/lfortran/macro_continuation.f90`.
+6. **Directives inside arguments (D11).** Done: the lines are gathered as
+   they are written (`in_call` in `src/state.f90`) and expanded with the
+   invocation. Test: `tests/lfortran/macro_continuation.f90`.
 
 ### Phase 3: `#include` and Fortran `INCLUDE` lines (D12-D14)
 

@@ -77,6 +77,9 @@ module fpx_macro
 
     public :: expand_macros, &
             expand_macros_to, &
+            open_call_to, &
+            remove_marks, &
+            comment_start, &
             expand_all, &
             expand_all_to, &
             update_builtin_macros, &
@@ -334,8 +337,11 @@ contains
     !! the caller, which threads running at the same time would share
     !! (GCC PR 113797).
     !!
+    !! With `keep_marks`, the names that must not be expanded again keep their
+    !! marker, for a line that is joined to others and expanded again.
+    !!
     !! @ingroup group_macro
-    subroutine expand_all_to(expanded, ctx, macros, stitch, has_extra, implicit_conti, dollar_insert, final)
+    subroutine expand_all_to(expanded, ctx, macros, stitch, has_extra, implicit_conti, dollar_insert, final, keep_marks)
         character(:), allocatable, intent(out)  :: expanded
         type(context), intent(in)               :: ctx
         type(macro), allocatable, intent(inout) :: macros(:)
@@ -344,9 +350,10 @@ contains
         logical, intent(in)                     :: implicit_conti
         logical, intent(in)                     :: dollar_insert
         logical, intent(in), optional           :: final
+        logical, intent(in), optional           :: keep_marks
 
         call update_builtin_macros(macros, ctx, has_extra)
-        call expand_macros_to(expanded, ctx%content, macros, stitch, implicit_conti, dollar_insert, ctx, final=final)
+        call expand_macros_to(expanded, ctx%content, macros, stitch, implicit_conti, dollar_insert, ctx, keep_marks, final)
     end subroutine
 
     !> Add the predefined macros to a macro table, or update their values,
@@ -511,19 +518,20 @@ contains
         stitch = .false.
         keep = .false.; if (present(keep_marks)) keep = keep_marks
 
-        call expand_macros_internal(expanded, line, macros)
+        ! The comment of a continued line is dropped first: it may hold
+        ! parentheses and commas, which are not part of a macro call.
+        k = comment_start(line)
+        if (k > 1) then
+            if (tail(line(:k - 1)) /= '&') k = 0
+        end if
+        if (k <= 1) k = len(line) + 1
+        call expand_macros_internal(expanded, line(:k - 1), macros)
         ! Checked on the final text: a call left open by an intermediate
         ! expansion may have been completed by the rest of the line.
-        call open_call(unclosed_name, expanded)
+        call open_call_to(unclosed_name, expanded, macros)
         unclosed = len(unclosed_name) > 0
 
-        if (.not. keep) then
-            k = index(expanded, NOEXPAND)
-            do while (k > 0)
-                expanded = expanded(:k - 1) // expanded(k + 1:)
-                k = index(expanded, NOEXPAND)
-            end do
-        end if
+        if (.not. keep) call remove_marks(expanded)
 
         ! A call left open is completed by the next line only if the line
         ! is continued: with '&', or always with implicit continuation.
@@ -552,7 +560,7 @@ contains
             type(string), allocatable :: arg_values(:)     ! Arguments as written
             type(string), allocatable :: arg_expanded(:)   ! Arguments fully expanded, when needed
             integer :: c, i, j, k, n, pos, start, arg_start, nargs
-            integer :: m_start, m_end, token1_start, token2_stop, last, va_start
+            integer :: m_start, m_end, token1_start, token2_stop, last, va_start, bracket_level
             logical :: isopened
             character :: quote, aquote
 
@@ -616,13 +624,15 @@ contains
                             arg_start = start + 1
                             va_start = arg_start
                             nargs = 0
+                            bracket_level = 0
                             if (allocated(arg_values)) deallocate(arg_values)
                             allocate(arg_values(MAX_PARAMS))
                             aquote = ' '
                             j = arg_start
                             do while (j <= len(expanded) .and. paren_level > 0)
                                 ! Parentheses and commas inside a string literal
-                                ! do not delimit arguments.
+                                ! do not delimit arguments, nor do commas inside
+                                ! [ ] and { }.
                                 if (aquote /= ' ') then
                                     if (expanded(j:j) == aquote) aquote = ' '
                                 else if (expanded(j:j) == '"' .or. expanded(j:j) == "'") then
@@ -630,7 +640,12 @@ contains
                                 else
                                     if (expanded(j:j) == '(') paren_level = paren_level + 1
                                     if (expanded(j:j) == ')') paren_level = paren_level - 1
-                                    if (paren_level == 1 .and. expanded(j:j) == ',' .or. paren_level == 0) then
+                                    if (paren_level == 1) then
+                                        if (scan(expanded(j:j), '[{') > 0) bracket_level = bracket_level + 1
+                                        if (scan(expanded(j:j), ']}') > 0) bracket_level = max(bracket_level - 1, 0)
+                                    end if
+                                    if (paren_level == 0 .or. (paren_level == 1 .and. bracket_level == 0 .and. &
+                                            expanded(j:j) == ',')) then
                                         ! The argument list grows as needed: a call
                                         ! has no limit on its number of arguments.
                                         if (nargs == size(arg_values)) arg_values = [arg_values, arg_values]
@@ -643,9 +658,10 @@ contains
                                 j = j + 1
                             end do
                             ! No ')' on this line: the call may be completed by the next
-                            ! line, so it is left as it is. expand_macros reports it if
-                            ! the line is not continued.
-                            if (paren_level > 0) cycle
+                            ! line, so it is left as it is, with its arguments, which are
+                            ! only expanded with the whole call. expand_macros reports it
+                            ! if the line is not continued.
+                            if (paren_level > 0) exit
                             ! F() passes no argument to a macro without parameters
                             if (nargs == 1 .and. size(macros(i)%params) == 0 .and. .not. macros(i)%is_variadic) then
                                 if (len(arg_values(1)%chars) == 0) nargs = 0
@@ -997,56 +1013,80 @@ contains
                 if (.not. replaced) return
             end do
         end subroutine
+    end subroutine
 
-        !> Name of a function-like macro whose call is still open at the end
-        !! of `text` (its '(' has no matching ')'), or an empty string.
-        !! Names marked with @ref NOEXPAND and string literals are skipped.
-        subroutine open_call(name, text)
-            character(:), allocatable, intent(out)  :: name
-            character(*), intent(in)                :: text
-            !private
-            integer :: i, c, j, n, lvl, l
-            character :: q, aq
+    !> Remove the @ref NOEXPAND markers from an expanded text.
+    !!
+    !! @param[inout] text Text expanded with `keep_marks`
+    !!
+    !! @ingroup group_macro
+    subroutine remove_marks(text)
+        character(:), allocatable, intent(inout) :: text
+        !private
+        integer :: k
 
-            name = ''
-            l = len_trim(text)
-            do i = 1, size(macros)
-                if (.not. macros(i)%is_function) cycle
-                n = len_trim(macros(i)); if (n == 0) cycle
-                q = ' '
-                do c = 1, l - n
-                    if (q /= ' ') then
-                        if (text(c:c) == q) q = ' '
-                        cycle
-                    end if
-                    if (text(c:c) == '"' .or. text(c:c) == "'") then
-                        q = text(c:c)
-                        cycle
-                    end if
-                    if (text(c:c + n - 1) /= macros(i)%chars .or. text(c + n:c + n) /= '(') cycle
-                    if (c > 1) then
-                        if (.not. is_boundary(text(c - 1:c - 1))) cycle
-                    end if
-                    lvl = 0; aq = ' '
-                    do j = c + n, l
-                        if (aq /= ' ') then
-                            if (text(j:j) == aq) aq = ' '
-                        else if (text(j:j) == '"' .or. text(j:j) == "'") then
-                            aq = text(j:j)
-                        else if (text(j:j) == '(') then
-                            lvl = lvl + 1
-                        else if (text(j:j) == ')') then
-                            lvl = lvl - 1
-                            if (lvl == 0) exit
-                        end if
-                    end do
-                    if (lvl > 0) then
-                        name = macros(i)%chars
-                        return
+        k = index(text, NOEXPAND)
+        do while (k > 0)
+            text = text(:k - 1) // text(k + 1:)
+            k = index(text, NOEXPAND)
+        end do
+    end subroutine
+
+    !> Name of a function-like macro whose call is still open at the end
+    !! of `text` (its '(' has no matching ')'), or an empty string.
+    !! Names marked with @ref NOEXPAND and string literals are skipped.
+    !!
+    !! @param[out] name   Name of the macro, empty if no call is open
+    !! @param[in]  text   Text to scan
+    !! @param[in]  macros Macro table
+    !!
+    !! @ingroup group_macro
+    subroutine open_call_to(name, text, macros)
+        character(:), allocatable, intent(out)  :: name
+        character(*), intent(in)                :: text
+        type(macro), intent(in)                 :: macros(:)
+        !private
+        integer :: i, c, j, n, lvl, l
+        character :: q, aq
+
+        name = ''
+        l = len_trim(text)
+        do i = 1, size(macros)
+            if (.not. macros(i)%is_function) cycle
+            n = len_trim(macros(i)); if (n == 0) cycle
+            q = ' '
+            do c = 1, l - n
+                if (q /= ' ') then
+                    if (text(c:c) == q) q = ' '
+                    cycle
+                end if
+                if (text(c:c) == '"' .or. text(c:c) == "'") then
+                    q = text(c:c)
+                    cycle
+                end if
+                if (text(c:c + n - 1) /= macros(i)%chars .or. text(c + n:c + n) /= '(') cycle
+                if (c > 1) then
+                    if (.not. is_boundary(text(c - 1:c - 1))) cycle
+                end if
+                lvl = 0; aq = ' '
+                do j = c + n, l
+                    if (aq /= ' ') then
+                        if (text(j:j) == aq) aq = ' '
+                    else if (text(j:j) == '"' .or. text(j:j) == "'") then
+                        aq = text(j:j)
+                    else if (text(j:j) == '(') then
+                        lvl = lvl + 1
+                    else if (text(j:j) == ')') then
+                        lvl = lvl - 1
+                        if (lvl == 0) exit
                     end if
                 end do
+                if (lvl > 0) then
+                    name = macros(i)%chars
+                    return
+                end if
             end do
-        end subroutine
+        end do
     end subroutine
 
     !> Return the macro name operand of a directive such as `#ifdef`,
