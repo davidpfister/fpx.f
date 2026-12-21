@@ -19,8 +19,8 @@ The rule codes (`li15`, `ag03`, ...) are those of the papers.
 Each rule was checked by running a short input through the command-line
 program with `--std`, the mode in which fpx turns off its extensions
 (`#for`, `${...}`, `__FILENAME__`, `__TIMESTAMP__`, `__FUNC__`). Compliance
-is assessed in that mode. Version checked: fpx 1.2.2 with the uncommitted
-changes of December 2026.
+is assessed in that mode. Version checked: fpx 1.2.2 with the changes
+of December 2026.
 
 Fixed source form is out of scope. At J3 meeting #237 the committee chose
 to leave the preprocessing of fixed-form source processor-dependent
@@ -29,12 +29,13 @@ which is allowed.
 
 ## 2 Summary
 
-fpx already follows most of the specifications: conditional compilation
+With `--std`, fpx follows the specifications: conditional compilation
 and `#if` expressions, the predefined macros, the comment rules of
 directive lines, variadic macros, Fortran-style continuation and comments
 inside macro arguments, and recursion prevention all follow the papers.
 
-The gaps fall into five groups, each a phase of the roadmap (section 4):
+The first review found 23 deviations (D1 to D23), in five groups. Each was
+a phase of the roadmap (section 4), and all are done:
 
 |Phase|Topic|Rules|Effort|
 |:----|:----|:----|:-----|
@@ -44,9 +45,8 @@ The gaps fall into five groups, each a phase of the roadmap (section 4):
 |4|Diagnostics for the constraints (`shall not` rules)|do04, do26, df06, df34, ud02, pm12, vm03, tp07, pr02, pr10, if15|Medium|
 |5|Whitespace of replacement lists|ws05, do28|Small|
 
-Phases 1 and 2 change the output of programs that conform to the papers,
-so they come first. Phase 4 only adds error messages for programs that do
-not conform.
+Phase 4 only added messages for programs that do not conform; the others
+changed the output of programs that do.
 
 ## 3 Current status
 
@@ -58,6 +58,7 @@ not conform.
 |Directive names|di00, cs01, nd02, nd20|The name is the whole word after `#`: `#elseif` is not `#else`. Any other name is ignored with a warning, except the line markers of other preprocessors (`# 12 "file"`), which are dropped silently. Upper-case names are accepted, with a warning, outside `--std` only.|
 |Comments on directive lines|co01, co05, co07, co08, co09|`/* */` becomes a space; `//` and `!` are kept (`!` is the C *not* in `#if`). With `--std`, a comment left open at the end of the line is an error, and ends there.|
 |C comments on source lines|cm07|With `--std`, `/* */` is ordinary text on a source line. See section 6 for the other modes.|
+|Blanks on directive lines|ws05, do28|Outside character literals, the blanks between two tokens of a replacement list or of an `#error` or `#warning` message count as one space. The text of a `#pragma` is passed on as written.|
 |Case and token boundaries|cs03, cs05, ws03, ws07|Macro names are case-sensitive and matched on whole identifiers.|
 |Macros in Fortran comments|dfc40, ge01|Macros are expanded in comments and in `!$omp`, `!$acc` lines.|
 |Character literals|25-114r2 4.5|No expansion inside `'...'` and `"..."`.|
@@ -83,13 +84,9 @@ not conform.
 
 ### 3.2 Deviations
 
-*Changes output* means that a program that conforms to the papers gives a
-different result. *Missing diagnostic* means that a non-conforming
-program is accepted without a message.
-
-|Id|Rules|Input|fpx|Papers|Kind|
-|:-|:----|:----|:--|:-----|:---|
-|D23|ws05, do28|`#define A 1    +    2`|`1    +    2`|`1 + 2`: runs of blanks in a directive line count as one space (also when two definitions are compared, see D16).|Changes output (spacing only)|
+None is known: D1 to D23, found in the first review, are fixed. Section 4
+says how, section 5 lists what the papers leave open, and section 6 where
+fpx differs on purpose without `--std`.
 
 ## 4 Roadmap
 
@@ -180,12 +177,12 @@ error. Tests: `test_strict_rules` in `tests/test_logging.f90`, and
 |pr02, pr10 (D21)|Empty `#pragma`, or one that starts with `STDF` (before or after expansion)|`check_pragma`, `src/parser.f90`|
 |if15 (D22)|`#elif`, `#elifdef`, `#elifndef` or `#else` after `#else`|`check_else`, `src/conditional.f90`|
 
-### Phase 5: whitespace of replacement lists (D23)
+### Phase 5: whitespace of replacement lists (D23), done
 
-Reduce the runs of blanks of a directive line to one space outside
-character literals (ws05) when the line is read, so that replacement
-lists, the comparison of definitions (do28) and `#error` messages see
-one space. It changes the spacing of expanded lines only.
+`squeeze_blanks` in `src/string.f90` reduces the blanks of replacement
+lists, of the definitions that are compared (do28), and of the messages.
+Diagnostics still show the line as written.
+Test: `tests/default/define_blanks.F90`.
 
 ## 5 Open items in the papers
 
@@ -218,8 +215,8 @@ names the papers leave to the processor (processor-dependent directives,
 names in the reserved name space), so they are allowed, with one point to
 watch:
 
-- `#for` / `#endfor`: processor-dependent directives (nd20). With D1
-  fixed, `#format` or `#foreach` will no longer be read as `#for`.
+- `#for` / `#endfor`: processor-dependent directives (nd20). Since D1 was
+  fixed, `#format` or `#foreach` are no longer read as `#for`.
 - `__FILENAME__`, `__TIMESTAMP__`, `__FUNC__`, `__COMPILER__`, `__FPX__`:
   reserved names (pm00, pm01).
 - Upper-case directive names (`#IFDEF`): accepted with a warning.

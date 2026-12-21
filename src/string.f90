@@ -77,6 +77,7 @@ module fpx_string
             concat,       &
             concat_to,    &
             in_literal,   &
+            squeeze_blanks, &
             writechk,     &
             uppercase,    &
             lowercase
@@ -800,6 +801,54 @@ contains
         end do
         res = quote /= ' '
     end function
+
+    !> Reduce the blanks between the tokens of a text to one space.
+    !!
+    !! Blanks and tabs at both ends are removed. Character literals are kept
+    !! as they are; a quote that is never closed (`don't`) does not start one.
+    !!
+    !! @param[out] res  Text with single spaces
+    !! @param[in]  text Text to reduce
+    !!
+    !! @b Examples
+    !! @code{.f90}
+    !! call squeeze_blanks(res, 'a   +  "b   c"')  ! --> 'a + "b   c"'
+    !! @endcode
+    !!
+    !! @ingroup group_string
+    pure subroutine squeeze_blanks(res, text)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: text
+        !private
+        character(:), allocatable :: buf
+        character :: quote
+        integer :: i, n
+        logical :: gap
+
+        allocate(character(len(text)) :: buf)
+        n = 0
+        gap = .false.
+        quote = ' '
+        do i = 1, len(text)
+            if (quote == ' ' .and. (text(i:i) == ' ' .or. text(i:i) == achar(9))) then
+                gap = n > 0
+                cycle
+            end if
+            if (gap) then
+                n = n + 1
+                buf(n:n) = ' '
+                gap = .false.
+            end if
+            n = n + 1
+            buf(n:n) = text(i:i)
+            if (quote /= ' ') then
+                if (text(i:i) == quote) quote = ' '
+            else if (text(i:i) == '"' .or. text(i:i) == "'") then
+                if (index(text(i + 1:), text(i:i)) > 0) quote = text(i:i)
+            end if
+        end do
+        res = buf(:n)
+    end subroutine
 
     !> Smart concatenation that removes continuation markers (&) and handles line-continuation rules.
     !! @param[in] str1 first line

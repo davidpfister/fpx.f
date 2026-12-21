@@ -218,7 +218,7 @@ TESTPROGRAM(test_logging)
         type(diagnostic_counts) :: counts
 
         open(newunit=u, file='error_directive.F90', status='replace', action='write')
-        write(u, '(A)') '#error"no blank before the message"'
+        write(u, '(A)') '#error"no blank   before"   the ' // achar(9) // ' message, don''t   stop'
         write(u, '(A)') 'kept = 1'
         close(u)
         open(newunit=u, status='scratch', action='readwrite')
@@ -229,7 +229,7 @@ TESTPROGRAM(test_logging)
         EXPECT_EQ(counts%errors, 1)
         rewind(u)
         read(u, '(A)', iostat=ios) line
-        EXPECT_STREQ(trim(line), 'error: "no blank before the message"')
+        EXPECT_STREQ(trim(line), 'error: "no blank   before" the message, don''t stop')
         close(u)
         open(newunit=u, file='error_directive.out', status='old', action='read')
         read(u, '(A)', iostat=ios) line

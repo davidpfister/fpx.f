@@ -141,7 +141,8 @@ contains
     !! is located correctly even in the presence of nested parentheses.
     !!
     !! Existing definitions are overwritten. Symbols listed in
-    !! `global%undef` are ignored.
+    !! `global%undef` are ignored. The blanks between two tokens of the
+    !! replacement text are reduced to one space (J3 ws05).
     !!
     !! The macro is not defined, and an error is reported, if:
     !!
@@ -172,7 +173,7 @@ contains
         type(macro), allocatable, intent(inout)     :: macros(:)
         character(*), intent(in)                    :: token
         !private
-        character(:), allocatable :: text, name, val, errmsg
+        character(:), allocatable :: text, name, val, reduced, errmsg
         type(macro) :: m
         integer :: pos, n, i, imacro, level, strict_level
         logical :: is_new
@@ -220,7 +221,8 @@ contains
             end if
         end if
         call strip(val, text(max(n, pos) + 1:))
-        m = macro(name, val)
+        call squeeze_blanks(reduced, val)
+        m = macro(name, reduced)
         if (pos > 0) call set_parameters(m, text(n + 2:pos - 1))
 
         do i = 2, size(m%params)
@@ -384,8 +386,8 @@ contains
         type(macro), intent(in) :: a
         type(macro), intent(in) :: b
         !private
-        integer :: i, j
-        character :: quote
+        character(:), allocatable :: text_a, text_b
+        integer :: i
 
         res = .false.
         if (a%is_function .neqv. b%is_function) return
@@ -397,24 +399,10 @@ contains
             end do
         end if
 
-        quote = ' '
-        i = 1; j = 1
-        do while (i <= len(a%value) .and. j <= len(b%value))
-            if (quote == ' ' .and. verify(a%value(i:i), BLANKS) == 0 .and. verify(b%value(j:j), BLANKS) == 0) then
-                i = i + verify(a%value(i:) // '|', BLANKS) - 1
-                j = j + verify(b%value(j:) // '|', BLANKS) - 1
-                cycle
-            end if
-            if (a%value(i:i) /= b%value(j:j)) return
-            if (quote /= ' ') then
-                if (a%value(i:i) == quote) quote = ' '
-            else if (a%value(i:i) == '"' .or. a%value(i:i) == "'") then
-                quote = a%value(i:i)
-            end if
-            i = i + 1
-            j = j + 1
-        end do
-        res = verify(a%value(i:), BLANKS) == 0 .and. verify(b%value(j:), BLANKS) == 0
+        ! A macro given with -D or by the calling program is not reduced yet
+        call squeeze_blanks(text_a, a%value)
+        call squeeze_blanks(text_b, b%value)
+        res = len(text_a) == len(text_b) .and. text_a == text_b
     end function
 
     !> Process a `#undef` directive.

@@ -108,11 +108,13 @@ contains
         type(macro), allocatable, intent(inout)     :: macros(:)
         character(*), intent(in)                    :: token
         !private
+        character(:), allocatable :: text
         integer :: pos
 
         pos = index(lowercase(ctx%content), token) + len(token)
+        call squeeze_blanks(text, ctx%content(pos:))
         call report(diagnostic_report(LEVEL_ERROR, &
-                message=trim(adjustl(ctx%content(pos:))), &
+                message=text, &
                 source=trim(ctx%path)), &
                 ctx%content, ctx%line, counts=ctx%counts)
     end subroutine
@@ -138,13 +140,15 @@ contains
         type(macro), allocatable, intent(inout)     :: macros(:)
         character(*), intent(in)                    :: token
         !private
+        character(:), allocatable :: text
         integer :: pos
 
         pos = index(lowercase(ctx%content), token) + len(token)
+        call squeeze_blanks(text, ctx%content(pos:))
         ! Reported as a diagnostic (standard error, counted, silenced by
         ! quiet mode) so that it never ends up in the preprocessed output.
         call report(diagnostic_report(LEVEL_WARNING, &
-                message=trim(adjustl(ctx%content(pos:))), &
+                message=text, &
                 source=trim(ctx%path)), &
                 ctx%content, ctx%line, counts=ctx%counts)
     end subroutine

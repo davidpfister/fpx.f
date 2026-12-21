@@ -1,0 +1,9 @@
+! Blanks between the tokens of a replacement list count as one (J3 ws05)
+x = 1 + 2   ;   y = 1 + 2
+l = "a    b" // 'c  d'
+f = 1   +   1 + 2 "x   y"
+p = uvc
+t = "a b"
+c = 1 + 2
+q = it's here
+end
