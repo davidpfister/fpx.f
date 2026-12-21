@@ -164,6 +164,7 @@ The following options are available:
 |`--extra-macros`|Support extra macros (`__FILENAME__`, `__TIMESTAMP__`, and `__FUNC__`). On by default; turned off by `--std`, and back on by a later `--extra-macros`.|
 |`--no-macros`|Deactivate macros expansion.|
 |`--no-$`|Deactivate ${} substitution in macro expansion.|
+|`--no-include-lines`|Leave the Fortran `INCLUDE` lines to the compiler. By default, they are replaced by the preprocessed text of the file, as `#include`; a line whose file is not found is left as it is, or is an error with `--std`.|
 |`--std`|Enforce [standard](https://davidpfister.github.io/fpx.f/j3.html) compliance.|
 
 </center>

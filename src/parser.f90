@@ -337,8 +337,7 @@ contains
         type(run_state), intent(inout), target  :: st
         !private
         integer :: ierr, n
-        character(len(st%name)) :: parent_name
-        character(:), allocatable :: out, text, name
+        character(:), allocatable :: out, text, name, parent_name
         integer :: parent_line
         logical :: double_bs, indented
 
@@ -445,6 +444,7 @@ contains
                     call move_alloc(text, st%res)
                 else
                     if (st%reprocess) then
+                        st%included = .false.
                         if (.not. st%in_comment .and. head(st%res) == '!') then
                             call remove_marks(st%res)
                             if (is_in_forloop(st%loop)) then
@@ -452,14 +452,18 @@ contains
                             else
                                 write(ounit, '(A)') st%res
                             end if
+                            st%res = ''; st%reprocess = .false.
                             call process_current((st%tmp), ounit, macros, st, out)
                         else
                             if (.not. st%in_call) call join_line(text, st%res, st%tmp, indented)
                             st%in_call = .false.
+                            ! The statement is complete: if it gives an INCLUDE
+                            ! line, the file is read as a new sequence of lines
+                            st%res = ''; st%reprocess = .false.
                             call process_current(text, ounit, macros, st, out)
                         end if
+                        if (st%included) cycle
                         st%res = out
-                        st%reprocess = .false.
                     else
                         st%res = trim(st%tmp)
                     end if
@@ -496,16 +500,30 @@ contains
             end if
             st%res = ''; st%reprocess = .false.; st%in_call = .false.
         end if
-        if (st%in_block_comment .and. .not. from_include) then
+        if (from_include) then
+            st%name = parent_name; st%iline = parent_line
+            return
+        end if
+        call check_end_of_file(st)
+    end subroutine
+
+    !> Report what is still open at the end of the main file.
+    !!
+    !! Kept out of @ref preprocess_unit, which is recursive: the temporaries of
+    !! the diagnostics would take room on the stack at each level of inclusion.
+    !!
+    !! @param[inout] st State of the run
+    !!
+    !! @ingroup group_parser
+    subroutine check_end_of_file(st)
+        type(run_state), intent(inout) :: st
+
+        if (st%in_block_comment) then
             call report(diagnostic_report(LEVEL_ERROR, &
                     message='Unterminated comment at end of file', &
                     label=label_type('Missing end of comment', 1, max(len_trim(st%line), 1)), &
                     source=st%name), &
                     trim(st%line), st%iline, counts=st%counts)
-        end if
-        if (from_include) then
-            st%name = parent_name; st%iline = parent_line
-            return
         end if
         if (st%cond%depth > 0) then
             call report(diagnostic_report(LEVEL_ERROR, &
@@ -721,7 +739,7 @@ contains
         type(run_state), intent(inout), target  :: st
         !private
         character(:), allocatable :: trimmed_line, name
-        logical :: active, folded, in_comment
+        logical :: active, folded, in_comment, done
         integer :: n, opened
         type(context) :: ctx
 
@@ -746,19 +764,14 @@ contains
             ctx%counts => st%counts
             if (opened > 0 .and. (active .or. is_conditional(name))) then
                 ! The comment ends with the line, as nothing continues it
-                call report(diagnostic_report(LEVEL_ERROR, &
-                        message='Unterminated comment', &
-                        label=label_type('Comment not closed at the end of the directive line', opened, 2), &
-                        source=trim(filepath)), &
-                        trim(adjustl(current_line)), linenum, counts=st%counts)
+                call report_line(LEVEL_ERROR, 'Unterminated comment', &
+                        'Comment not closed at the end of the directive line', opened, 2, &
+                        trim(adjustl(current_line)), linenum, filepath, st)
             end if
             if (folded .and. active .and. .not. st%in_loop_directive) then
-                call report(diagnostic_report(LEVEL_WARNING, &
-                        message='Directive name in upper case', &
-                        label=label_type('The standard only recognizes #' // name, 1, index(lowercase(trimmed_line), name) + &
-                        len(name) - 1), &
-                        source=trim(filepath)), &
-                        trimmed_line, linenum, counts=st%counts)
+                call report_line(LEVEL_WARNING, 'Directive name in upper case', &
+                        'The standard only recognizes #' // name, 1, index(lowercase(trimmed_line), name) + len(name) - 1, &
+                        trimmed_line, linenum, filepath, st)
             end if
             ! Directives (#if, #ifdef, ...) see the predefined macros of this
             ! line; other lines get them from expand_all.
@@ -833,24 +846,71 @@ contains
                 ! The line markers of other preprocessors (# 12 "file") are
                 ! dropped without a message.
                 if (verify(head(name), '0123456789') == 0 .and. len(name) > 0) return
-                call report(diagnostic_report(LEVEL_WARNING, &
-                        message='Unknown directive', &
-                        label=label_type('This line is ignored', 1, len(trimmed_line)), &
-                        source=trim(ctx%path)), &
-                        ctx%content, ctx%line, counts=ctx%counts)
+                call report_line(LEVEL_WARNING, 'Unknown directive', 'This line is ignored', 1, len(trimmed_line), &
+                        trimmed_line, linenum, filepath, st)
             end select
         else if (active) then
+            ctx = context(trimmed_line, linenum, filepath)
+            ctx%counts => st%counts
             if (.not. global%expand_macros .or. is_in_forloop(st%loop)) then
                 rst = trimmed_line
             else
-                ctx = context(trimmed_line, linenum, filepath)
-                ctx%counts => st%counts
                 call expand_all_to(rst, ctx, macros, stch, global%extra_macros, global%implicit_continuation, &
                         global%support_dollar_insert, &
                         final=st%at_end_of_file .or. global%disable_continuation, keep_marks=.true.)
                 rst = adjustl(rst)
             end if
+
+            ! INCLUDE line, as written or given by a macro. It stands where a
+            ! statement may start: not within a continued one, nor in the
+            ! arguments of a macro call. Those of a loop body wait for #endfor.
+            if (global%include_lines .and. scan(head(rst), 'iI') > 0 .and. &
+                    .not. (stch .or. st%reprocess .or. is_in_forloop(st%loop))) then
+                trimmed_line = rst
+                call remove_marks(trimmed_line)
+                st%stitch = .false.
+                call handle_include_line(ctx, trimmed_line, ounit, preprocess_unit, macros, done, st)
+                if (done) then
+                    rst = ''
+                    stch = st%stitch
+                    st%included = .true.
+                end if
+            end if
         end if
+    end subroutine
+
+    !> Report an error or a warning on a line.
+    !!
+    !! Kept out of @ref process_line, which is recursive (see
+    !! @ref check_end_of_file).
+    !!
+    !! @param[in]    level   `LEVEL_ERROR` or `LEVEL_WARNING`
+    !! @param[in]    message Message
+    !! @param[in]    label   Text of the label
+    !! @param[in]    first   Position of the first character to underline
+    !! @param[in]    length  Number of characters to underline
+    !! @param[in]    line    Line
+    !! @param[in]    linenum Line number
+    !! @param[in]    path    Source file
+    !! @param[inout] st      State of the run
+    !!
+    !! @ingroup group_parser
+    subroutine report_line(level, message, label, first, length, line, linenum, path, st)
+        integer, intent(in)             :: level
+        character(*), intent(in)        :: message
+        character(*), intent(in)        :: label
+        integer, intent(in)             :: first
+        integer, intent(in)             :: length
+        character(*), intent(in)        :: line
+        integer, intent(in)             :: linenum
+        character(*), intent(in)        :: path
+        type(run_state), intent(inout)  :: st
+
+        call report(diagnostic_report(level, &
+                message=message, &
+                label=label_type(label, first, length), &
+                source=trim(path)), &
+                line, linenum, counts=st%counts)
     end subroutine
 
     !> Process a line generated by a `#for` loop.

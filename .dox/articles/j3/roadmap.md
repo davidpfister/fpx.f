@@ -76,7 +76,8 @@ not conform.
 |Macro arguments|st01-st03, tp02, tp03, me01, rs03, ag15|An argument is expanded on its own before it is substituted, except as an operand of `#` or `##`: `S(V)` gives `"V"`, `C(V,1)` gives `V1`, `ID(ID(1))` gives `1`. An empty operand of `##` is a placemarker: `C(z,)` gives `z`. `#` doubles each `"` and reduces the blanks between tokens to one space.|
 |Variadic macros|vm01, vm05, vo01-vo09|`__VA_ARGS__` and `__VA_OPT__`.|
 |Recursion prevention|rs01, rs05, rse01, rse02, rse05|A macro met again in its own expansion is left as it is; an expansion that looks like a directive is not one.|
-|Missing include file|in20, in22, in24|Quoted and angled forms; a missing file is an error.|
+|`#include`|in18, in20, in22, in24, in26, in28|Quoted and angled forms, or a text that expands to one of them; a missing file is an error. A file may include itself, up to 100 nested files (`MAX_INCLUDE_DEPTH`).|
+|Fortran `INCLUDE` lines|ic01-ic12, rs07, ag19|Replaced by the preprocessed text of the file, as written or given by a macro. See section 6 for the files that are not found.|
 
 ### 3.2 Deviations
 
@@ -86,9 +87,6 @@ program is accepted without a message.
 
 |Id|Rules|Input|fpx|Papers|Kind|
 |:-|:----|:----|:--|:-----|:---|
-|D12|in18|`#define HDR "b.inc"`<br>`#include HDR`|"Malformed #include directive"|The macro is expanded, then the directive is one of the first two forms.|Changes output|
-|D13|in26, in28|A file that includes itself behind an include guard|"Recursive include detected" at the first level.|Allowed up to a processor-defined nesting limit.|Changes output|
-|D14|ic01-ic12, rs07, ag19|`include 'b.inc'` (Fortran `INCLUDE` line), also one produced by a macro|Passed to the output unchanged.|Replaced by the preprocessed text of the file, as `#include`; an `INCLUDE` produced by macro expansion is honored.|Changes output|
 |D15|do04|`#define A+1`|Silently defines a macro named `A+1`.|The name must be followed by a blank or the end of the line.|Missing diagnostic|
 |D16|do26, df34|`#define A 1` then `#define A 2`|The second definition replaces the first.|A redefinition with a different replacement list (or different parameters) is not allowed.|Missing diagnostic|
 |D17|df06|`#define F(a,a) a`|Accepted.|A parameter name appears only once.|Missing diagnostic|
@@ -152,22 +150,21 @@ the current text substitution cannot express. The suggested order:
    they are written (`in_call` in `src/state.f90`) and expanded with the
    invocation. Test: `tests/lfortran/macro_continuation.f90`.
 
-### Phase 3: `#include` and Fortran `INCLUDE` lines (D12-D14)
+### Phase 3: `#include` and Fortran `INCLUDE` lines (D12-D14), done
 
-1. **Macro form of `#include` (D12).** When the text after `#include`
-   is neither `"..."` nor `<...>`, expand its macros (in18) and parse the
-   result again; report an error if it still has neither form.
-2. **Nesting limit instead of recursion check (D13).** Replace the
-   check on the include chain (`include_stack` in `src/include.f90`) by a
-   nesting limit, say 200 levels (in26), which still stops an unguarded
-   self-inclusion.
-3. **Fortran `INCLUDE` lines (D14).** After macro expansion of a source
-   line, recognize `INCLUDE char-literal-constant` (any case, alone on
-   the line, 25-007 6.4) and handle it as `#include "file"`, with the same
-   search path and nesting limit. Lines produced by macro expansion are
-   recognized too (ic07, rs07); the text of macro arguments is not (ag19).
-   As compilers can process `INCLUDE` themselves, a command-line option
-   to turn this off outside `--std` may help during the transition.
+Tests: `tests/default/include_lines.F90`,
+`tests/lfortran/include_continued.f90` and `test_include_lines` in
+`tests/test_logging.f90`.
+
+1. **Macro form of `#include` (D12).** Done: `handle_include` in
+   `src/include.f90`.
+2. **Nesting limit instead of recursion check (D13).** Done:
+   `MAX_INCLUDE_DEPTH`, 100 levels, so that they fit in the 1 MB stack
+   of a Windows program built with ifx. Once the limit is met, nothing more is included
+   until the main file is back, as a file that includes itself twice
+   would otherwise be read 2^100 times.
+3. **Fortran `INCLUDE` lines (D14).** Done: `handle_include_line` in
+   `src/include.f90`. `--no-include-lines` leaves them to the compiler.
 
 ### Phase 4: diagnostics for the constraints (D15-D22)
 
@@ -204,8 +201,8 @@ publishes them:
   macro names, the number of macros, parameters or arguments, nor on the
   number of tokens of an expression (its buffers grow). The limits it
   has are 50 nested `#if` levels (`MAX_COND_DEPTH`), 50 levels of
-  expansion in an `#if` expression (`MAX_DEPTH`) and, after phase 3, the
-  include nesting limit. These should be documented, and raised if
+  expansion in an `#if` expression (`MAX_DEPTH`) and the
+  include nesting limit (`MAX_INCLUDE_DEPTH`, 100). These should be documented, and raised if
   needed, once J3 gives the minimums.
 - **Detailed syntax** (25-142r2 sections 2.5 and 3). The token lexicon
   is "deferred to the upcoming preprocessor syntax paper". In
@@ -234,6 +231,9 @@ watch:
   `gfortran -cpp` does, for the headers shared with C. It can change the
   text of a conforming program only if it has `/*` outside a character
   literal and a Fortran comment.
+- `INCLUDE` lines whose file is not found: left to the compiler, which
+  may know where the file is (`include 'mpif.h'`). They are an error with
+  `--std`, as for `#include`.
 - `${NAME}` substitution: it can change the text of a conforming
   program, as macros are also expanded in comments (`! costs ${x}`). It
   stays off with `--std`.

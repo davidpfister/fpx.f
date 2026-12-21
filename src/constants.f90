@@ -71,6 +71,15 @@ module fpx_constants
     !! @ingroup group_constants
     integer, parameter, public :: MAX_DEPTH = 50
 
+    !> Maximum nesting depth of included files (`#include` and `INCLUDE` lines).
+    !!
+    !! A file may include itself, for instance behind an include guard: the
+    !! limit stops the inclusions that would never end. Each level takes about
+    !! 3 KB of stack, and programs built with ifx on Windows only have 1 MB.
+    !!
+    !! @ingroup group_constants
+    integer, parameter, public :: MAX_INCLUDE_DEPTH = 100
+
     !> Maximum nesting depth of conditional compilation directives. 
     !! 
     !! Applies to constructs such as: 

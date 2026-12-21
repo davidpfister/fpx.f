@@ -70,6 +70,15 @@
 !!   lines. The standard only recognizes them on directive lines, where
 !!   they end with the line.
 !!
+!! - `include_lines`
+!!   Replaces the Fortran `INCLUDE` lines by the preprocessed text of the
+!!   file, as `#include` does.
+!!
+!! - `require_include_lines`
+!!   Reports an error if the file of an `INCLUDE` line is not found. When
+!!   off, the line is left to the compiler, which may know where the file is
+!!   (`include 'mpif.h'`).
+!!
 !! - `disable_continuation`
 !!   Disables explicit Fortran continuation handling using trailing `&`.
 !!
@@ -189,6 +198,8 @@ module fpx_global
         logical, public                     :: support_forloop = .true.  !< Enable support for `#for` and `#endfor`.
         logical, public                     :: uppercase_directives = .true.  !< Accept directive names in upper or mixed case (`#IFDEF`).
         logical, public                     :: block_comments = .true.  !< Recognize C comments on every line, over several lines.
+        logical, public                     :: include_lines = .true.  !< Process the Fortran `INCLUDE` lines.
+        logical, public                     :: require_include_lines = .false.  !< The file of an `INCLUDE` line must exist.
         logical, public                     :: disable_continuation = .false.  !< Disable explicit continuation using trailing `&`.
         logical, public                     :: support_dollar_insert = .true.  !< Enable `${NAME}` placeholder substitution.
         logical, public                     :: is_standalone = .false. !< Enable fpx as standalone preprocessor. .false. if used as a library

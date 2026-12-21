@@ -170,6 +170,7 @@ console(main)
                                          '                      on by default, turned off by --std.', &
                                          '--no-macros           Deactivate macros expansion.', &
                                          '--no-$                Deactivate ${} substitution in macro expansion.', &
+                                         '--no-include-lines    Leave the Fortran INCLUDE lines to the compiler.', &
                                          '--std                 Enforce standard compliance.'
                     stop 0, quiet = .true.
                 case ('o', '-output')
@@ -193,6 +194,8 @@ console(main)
                     global%exclude_comments = .true.
                 case ('-no-macros')
                     global%expand_macros = .false.
+                case ('-no-include-lines')
+                    global%include_lines = .false.
                 case ('-no-$')
                     global%support_dollar_insert = .false.
                 case ('-no-explicit-conti', '-no-exlicit-conti')  ! the misspelling of earlier versions is kept
@@ -203,6 +206,8 @@ console(main)
                     global%support_forloop = .false.
                     global%uppercase_directives = .false.
                     global%block_comments = .false.
+                    global%include_lines = .true.
+                    global%require_include_lines = .true.
                     global%extra_macros = .false.
                     global%support_dollar_insert = .false.
                     global%implicit_continuation = .false.

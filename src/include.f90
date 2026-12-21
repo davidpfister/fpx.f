@@ -11,7 +11,9 @@
 !! - Search in system INCLUDE environment variable directories
 !! - Fallback to current working directory
 !! - Proper error reporting with file name and line number context
-!! - Recursion safety through integration with the main preprocessor loop
+!! - Macro form: `#include NAME`, where `NAME` expands to one of these forms
+!! - Fortran `INCLUDE` lines (`global%include_lines`), as written or given by a macro
+!! - Nesting limit (`MAX_INCLUDE_DEPTH`): a file may include itself behind a guard
 !! - Seamless integration via the abstract `preprocess` procedure pointer
 !!
 !! The routine correctly strips quotes or angle brackets, performs path resolution,
@@ -75,9 +77,11 @@ module fpx_include
 
     implicit none; private
 
-    public :: handle_include
+    public :: handle_include, &
+            handle_include_line
 
     ! Include directive types
+    integer, parameter, private :: INCLUDE_TYPE_NONE = 0  ! Neither form
     integer, parameter, private :: INCLUDE_TYPE_SYSTEM = 1  ! < >
     integer, parameter, private :: INCLUDE_TYPE_LOCAL = 2  ! " "
 #ifdef _WIN32
@@ -93,6 +97,7 @@ contains
     !! using standard C preprocessor rules:
     !! - Quoted includes search: parent directory, -I paths, INCLUDE, cwd
     !! - Angle bracket includes search: -I paths, INCLUDE, cwd (skips parent directory)
+    !! Any other text is macro-expanded first, and must then have one of these forms.
     !! Opens the file and recursively preprocesses its contents into the output unit.
     !!
     !! @param[in] ctx          Context line containing the #include directive
@@ -111,70 +116,220 @@ contains
         character(*), intent(in)                :: token
         type(run_state), intent(inout), target  :: st
         !private
-        character(:), allocatable :: include_file
-        character(:), allocatable :: dir, ifile, base
-        integer :: i, iunit, ierr, pos, include_type, closing
-        logical :: exists
+        character(:), allocatable :: file, text, expanded
+        integer :: pos, include_type
+        logical :: closed, found, stitch
 
-        ! Extract the directory of the parent file
-        call split_path(ctx%path, dir, base)
-        ! Find the position after the #include token
         pos = index(lowercase(ctx%content), token) + len(token)
-        include_file = trim(adjustl(ctx%content(pos:)))
+        text = trim(adjustl(ctx%content(pos:)))
 
-        ! Determine include type and extract filename
-        if (include_file(1:1) == '"') then
-            include_type = INCLUDE_TYPE_LOCAL
-            closing = index(include_file(2:), '"')
-            if (closing == 0) then
-                call report(diagnostic_report(LEVEL_ERROR, &
-                        message='Malformed #include directive', &
-                        label=label_type('Missing closing quotation mark', &
-                        index(ctx%content,'"'),1), &
-                        source=trim(ctx%path)), &
-                        ctx%content, ctx%line, counts=ctx%counts)
-                return
-            end if
-            include_file = include_file(2:closing)
-        else if (include_file(1:1) == '<') then
-            include_type = INCLUDE_TYPE_SYSTEM
-            closing = index(include_file(2:), '>')
-            if (closing == 0) then
-                call report(diagnostic_report(LEVEL_ERROR, &
-                        message='Malformed #include directive', &
-                        label=label_type('Missing closing quotation mark', &
-                        index(ctx%content,'"'),1), &
-                        source=trim(ctx%path)), &
-                        ctx%content, ctx%line, counts=ctx%counts)
-                return
-            end if
-            include_file = include_file(2:closing)
-        else
-            ! Malformed include directive
-            call report(diagnostic_report(LEVEL_ERROR, &
-                    message='Malformed #include directive', &
-                    label=label_type('Filepath should either be delimited by "<...>" or "..."', index(ctx%content, include_file), &
-                    len(include_file)), &
-                    source=trim(ctx%path)), &
-                    ctx%content, ctx%line, counts=ctx%counts)
+        call parse_file_name(file, include_type, closed, text)
+        if (include_type == INCLUDE_TYPE_NONE .and. len(text) > 0 .and. global%expand_macros) then
+            call expand_macros_to(expanded, text, macros, stitch, .false., global%support_dollar_insert, ctx, final=.true.)
+            call parse_file_name(file, include_type, closed, trim(adjustl(expanded)))
+        end if
+
+        if (include_type == INCLUDE_TYPE_NONE) then
+            call include_error(ctx, 'Malformed #include directive', &
+                    'Filepath should either be delimited by "<...>" or "..."', text, max(len(text), 1))
             return
         end if
+        if (.not. closed) then
+            if (include_type == INCLUDE_TYPE_LOCAL) then
+                call include_error(ctx, 'Malformed #include directive', 'Missing closing quotation mark', text, 1)
+            else
+                call include_error(ctx, 'Malformed #include directive', 'Missing closing angle bracket', text, 1)
+            end if
+            return
+        end if
+        call include_text(ctx, ounit, preprocess, macros, file, include_type, .true., found, st)
+    end subroutine
+
+    !> Process a Fortran `INCLUDE` line.
+    !!
+    !! The line is replaced by the preprocessed text of the file, as with
+    !! `#include "file"`: same search path and same nesting limit.
+    !!
+    !! If the file is not found, an error is reported with
+    !! `global%require_include_lines`; otherwise the line is left to the
+    !! compiler, which may look for the file elsewhere.
+    !!
+    !! @param[in] ctx          Context of the source line
+    !! @param[in] line         Line after macro expansion
+    !! @param[in] ounit        Output unit where preprocessed content is written
+    !! @param[in] preprocess   Main line-by-line preprocessor
+    !! @param[inout] macros    Current macro table
+    !! @param[out] done        `.false.` if the line is not an `INCLUDE` line, or
+    !!                         is left to the compiler
+    !! @param[inout] st        State of the run
+    !!
+    !! @ingroup group_include
+    recursive subroutine handle_include_line(ctx, line, ounit, preprocess, macros, done, st)
+        type(context), intent(in)               :: ctx
+        character(*), intent(in)                :: line
+        integer, intent(in)                     :: ounit
+        procedure(read_unit)                    :: preprocess
+        type(macro), allocatable, intent(inout) :: macros(:)
+        logical, intent(out)                    :: done
+        type(run_state), intent(inout), target  :: st
+        !private
+        character(:), allocatable :: file
+        logical :: found
+
+        done = .false.
+        call include_line_file(file, line)
+        if (len_trim(file) == 0) return
+        call include_text(ctx, ounit, preprocess, macros, file, INCLUDE_TYPE_LOCAL, global%require_include_lines, found, st)
+        done = found .or. global%require_include_lines
+    end subroutine
+
+    !> File named by a Fortran `INCLUDE` line, or an empty string.
+    !!
+    !! The line holds the word `include`, in any case, and a character
+    !! literal. Only a comment may follow (25-007, 6.4).
+    !!
+    !! @param[out] file File name
+    !! @param[in]  line Source line
+    !!
+    !! @private
+    subroutine include_line_file(file, line)
+        character(:), allocatable, intent(out)  :: file
+        character(*), intent(in)                :: line
+        !private
+        character(*), parameter :: BLANKS = ' ' // achar(9), KEYWORD = 'include'
+        character(:), allocatable :: name
+        character :: quote
+        integer :: i
+
+        file = ''
+        i = verify(line, BLANKS)
+        if (i == 0 .or. i + len(KEYWORD) > len(line)) return
+        if (lowercase(line(i:i + len(KEYWORD) - 1)) /= KEYWORD) return
+        i = i + len(KEYWORD)
+        if (verify(line(i:), BLANKS) == 0) return
+        i = i + verify(line(i:), BLANKS) - 1
+        quote = line(i:i)
+        if (quote /= '"' .and. quote /= "'") return
+
+        name = ''
+        do
+            i = i + 1
+            if (i > len(line)) return           ! not closed
+            if (line(i:i) == quote) then
+                if (i == len(line)) exit
+                if (line(i + 1:i + 1) /= quote) exit
+                i = i + 1                       ! doubled quote
+            end if
+            name = name // line(i:i)
+        end do
+        i = i + 1
+        if (i <= len(line)) then
+            if (verify(line(i:), BLANKS) > 0) then
+                i = i + verify(line(i:), BLANKS) - 1
+                if (line(i:i) /= '!') return
+            end if
+        end if
+        file = name
+    end subroutine
+
+    !> Read the `"file"` or `<file>` of an `#include` directive.
+    !!
+    !! @param[out] file         File name, without its delimiters
+    !! @param[out] include_type Form of the directive (`INCLUDE_TYPE_*`)
+    !! @param[out] closed       Whether the closing delimiter is there
+    !! @param[in]  text         Text after `#include`, without leading blanks
+    !!
+    !! @private
+    subroutine parse_file_name(file, include_type, closed, text)
+        character(:), allocatable, intent(out)  :: file
+        integer, intent(out)                    :: include_type
+        logical, intent(out)                    :: closed
+        character(*), intent(in)                :: text
+        !private
+        integer :: closing
+
+        file = ''
+        closed = .false.
+        include_type = INCLUDE_TYPE_NONE
+        closing = 0
+        select case (head(text))
+        case ('"')
+            include_type = INCLUDE_TYPE_LOCAL
+            closing = index(text(2:), '"')
+        case ('<')
+            include_type = INCLUDE_TYPE_SYSTEM
+            closing = index(text(2:), '>')
+        end select
+        closed = closing > 0
+        if (closed) file = text(2:closing)
+    end subroutine
+
+    !> Report an error on the line of an inclusion.
+    !!
+    !! Kept out of the recursive procedures: the temporaries of a diagnostic
+    !! would take room on the stack at each level of inclusion.
+    !!
+    !! @param[in] ctx     Context of the line
+    !! @param[in] message Message
+    !! @param[in] label   Text of the label
+    !! @param[in] text    Part of the line to underline. The name of a file
+    !!                    that comes from a macro is not in the line: the
+    !!                    start of the line is shown.
+    !! @param[in] length  Number of characters to underline
+    !!
+    !! @private
+    subroutine include_error(ctx, message, label, text, length)
+        type(context), intent(in)   :: ctx
+        character(*), intent(in)    :: message
+        character(*), intent(in)    :: label
+        character(*), intent(in)    :: text
+        integer, intent(in)         :: length
+
+        call report(diagnostic_report(LEVEL_ERROR, &
+                message=message, &
+                label=label_type(label, max(index(ctx%content, text), 1), length), &
+                source=trim(ctx%path)), &
+                ctx%content, ctx%line, counts=ctx%counts)
+    end subroutine
+
+    !> Find a file, and write its preprocessed text to the output unit.
+    !!
+    !! @param[in] ctx          Context of the line that includes the file
+    !! @param[in] ounit        Output unit
+    !! @param[in] preprocess   Main line-by-line preprocessor
+    !! @param[inout] macros    Current macro table
+    !! @param[in] file         File name
+    !! @param[in] include_type Form of the directive (`INCLUDE_TYPE_*`)
+    !! @param[in] required     Report a file that is not found
+    !! @param[out] found       Whether the file was found
+    !! @param[inout] st        State of the run
+    !!
+    !! @private
+    recursive subroutine include_text(ctx, ounit, preprocess, macros, file, include_type, required, found, st)
+        type(context), intent(in)               :: ctx
+        integer, intent(in)                     :: ounit
+        procedure(read_unit)                    :: preprocess
+        type(macro), allocatable, intent(inout) :: macros(:)
+        character(*), intent(in)                :: file
+        integer, intent(in)                     :: include_type
+        logical, intent(in)                     :: required
+        logical, intent(out)                    :: found
+        type(run_state), intent(inout), target  :: st
+        !private
+        character(:), allocatable :: include_file
+        character(:), allocatable :: dir, ifile, base
+        integer :: i, iunit, ierr
+        logical :: exists
+
+        include_file = file
+        found = .false.
+        ! Extract the directory of the parent file
+        call split_path(ctx%path, dir, base)
 
         ! Handle absolute/rooted paths (same for both types)
         ifile = include_file
         if (is_rooted(ifile)) then
             inquire(file=ifile, exist=exists)
-            if (exists) then
-                include_file = ifile
-            else
-                call report(diagnostic_report(LEVEL_ERROR, &
-                        message='File not found', &
-                        label=label_type('Cannot find include file ' // trim(include_file), index(ctx%content, include_file), &
-                        len(include_file)), &
-                        source=trim(ctx%path)), &
-                        ctx%content, ctx%line, counts=ctx%counts)
-                return
-            end if
         else
             ! Relative path - search according to include type
             exists = .false.
@@ -225,53 +380,41 @@ contains
                     include_file = ifile
                 end if
             end if
-
-            ! If file was not found anywhere, report error
-            if (.not. exists) then
-                call report(diagnostic_report(LEVEL_ERROR, &
-                        message='File not found', &
-                        label=label_type('Cannot find include file ' // trim(include_file), index(ctx%content, include_file), len(&
-                        include_file)), &
-                        source=trim(ctx%path)), &
-                        ctx%content, ctx%line, counts=ctx%counts)
-                return
-            end if
         end if
 
-        if (.not. allocated(st%include_stack)) allocate(st%include_stack(0))
+        if (.not. exists) then
+            if (required) then
+                call include_error(ctx, 'File not found', 'Cannot find include file ' // trim(include_file), &
+                        include_file, len(include_file))
+            end if
+            return
+        end if
+        found = .true.
 
-        if (st%include_stack .contains. include_file) then
-            call report(diagnostic_report(LEVEL_ERROR, &
-                    message='Recursive include detected', &
-                    label=label_type('File already included in current include chain', &
-                                    index(ctx%content, trim(include_file)), &
-                                    len_trim(include_file)), &
-                    source=trim(ctx%path)), &
-                    ctx%content, ctx%line, counts=ctx%counts)
+        ! A file may include itself (behind an include guard, for instance).
+        ! Once the limit is met, nothing is included until the main file is
+        ! back: a file that includes itself twice would take forever.
+        if (st%include_overflow) return
+        if (st%include_depth >= MAX_INCLUDE_DEPTH) then
+            st%include_overflow = .true.
+            call include_error(ctx, 'Too many nested include files', 'The file may include itself without end', &
+                    file, len(file))
             return
         end if
 
         ! Open and preprocess the include file
         open(newunit=iunit, file=include_file, status='old', action='read', iostat=ierr)
         if (ierr /= 0) then
-            call report(diagnostic_report(LEVEL_ERROR, &
-                    message='File not found', &
-                    label=label_type('Cannot open include file ' // trim(include_file), index(ctx%content, include_file), len(&
-                    include_file)), &
-                    source=trim(ctx%path)), &
-                    ctx%content, ctx%line, counts=ctx%counts)
+            call include_error(ctx, 'File not found', 'Cannot open include file ' // trim(include_file), &
+                    file, len(file))
             return
         end if
 
-        st%include_stack = [st%include_stack, string(include_file)]
-
+        st%include_depth = st%include_depth + 1
         call preprocess(iunit, ounit, macros, .true., st)
         close(iunit)
-        if (size(st%include_stack) > 1) then
-            st%include_stack = st%include_stack(:size(st%include_stack)-1)
-        else
-            deallocate(st%include_stack)
-        end if
+        st%include_depth = st%include_depth - 1
+        if (st%include_depth == 0) st%include_overflow = .false.
     end subroutine
 
     !> Get system include paths from INCLUDE environment variable

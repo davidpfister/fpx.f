@@ -463,6 +463,68 @@ TESTPROGRAM(test_logging)
         open(newunit=u, file='names.out', status='old'); close(u, status='delete')
     END_TEST
 
+    ! INCLUDE lines whose file is not found, and inclusions without end
+    ! (J3 in18, in22, in26, ic01, ic12)
+    TEST('test_include_lines')
+        use fpx_logging
+        use fpx_parser, only: preprocess
+        use fpx_global, only: global
+        use test_utils, only: getlines
+
+        character(256), allocatable :: lines(:)
+        type(diagnostic_counts) :: counts
+        logical :: verbose_saved, lines_saved, require_saved
+        integer :: u
+
+        verbose_saved = verbose; verbose = .false.
+        lines_saved = global%include_lines
+        require_saved = global%require_include_lines
+
+        ! The file includes itself twice, without a guard: each inclusion of
+        ! the main file is reported once
+        open(newunit=u, file='inclines.F90', status='replace', action='write')
+        write(u, '(A)') 'a = 1'
+        write(u, '(A)') 'include "inclines.F90"'
+        write(u, '(A)') '#include "inclines.F90"'
+        close(u)
+        global%include_lines = .true.
+        call preprocess('inclines.F90', 'inclines.out', counts)
+        call getlines('inclines.out', lines, keepall=.true.)
+        EXPECT_EQ(counts%errors, 2)
+        EXPECT_EQ(size(lines), 201)
+
+        open(newunit=u, file='inclines.F90', status='replace', action='write')
+        write(u, '(A)') '#include'
+        write(u, '(A)') '#define X 1'
+        write(u, '(A)') '#include X'
+        write(u, '(A)') "include 'not_there.inc'"
+        close(u)
+        global%require_include_lines = .false.
+        call preprocess('inclines.F90', 'inclines.out', counts)
+        call getlines('inclines.out', lines, keepall=.true.)
+        EXPECT_EQ(counts%errors, 2)
+        EXPECT_EQ(size(lines), 1)
+        EXPECT_STREQ(trim(lines(1)), "include 'not_there.inc'")
+
+        global%require_include_lines = .true.
+        call preprocess('inclines.F90', 'inclines.out', counts)
+        call getlines('inclines.out', lines, keepall=.true.)
+        EXPECT_EQ(counts%errors, 3)
+        EXPECT_EQ(size(lines), 0)
+
+        global%include_lines = .false.
+        call preprocess('inclines.F90', 'inclines.out', counts)
+        call getlines('inclines.out', lines, keepall=.true.)
+        EXPECT_EQ(counts%errors, 2)
+        EXPECT_EQ(size(lines), 1)
+
+        global%include_lines = lines_saved
+        global%require_include_lines = require_saved
+        verbose = verbose_saved
+        open(newunit=u, file='inclines.F90', status='old'); close(u, status='delete')
+        open(newunit=u, file='inclines.out', status='old'); close(u, status='delete')
+    END_TEST
+
     ! Runs share no state: sources preprocessed by the threads of an OpenMP
     ! loop (serially when OpenMP is off) give the same output and the same
     ! diagnostic counts as when they are preprocessed one after the other.

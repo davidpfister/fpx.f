@@ -100,7 +100,9 @@ module fpx_state
         character(:), allocatable :: continued_line     !< Input line joined with its `\` continuations
         type(conditional_state) :: cond                 !< Open conditional blocks
         type(loop_state) :: loop                        !< Open `#for` blocks
-        type(string), allocatable :: include_stack(:)   !< Files of the current include chain
+        integer :: include_depth = 0                    !< Number of included files being read
+        logical :: include_overflow = .false.           !< The nesting limit was met: inclusions stop until the main file
+        logical :: included = .false.                   !< The last line processed was an `INCLUDE` line
         type(diagnostic_counts) :: counts               !< Errors and warnings reported so far
     end type
 

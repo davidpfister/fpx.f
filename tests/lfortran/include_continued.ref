@@ -1,0 +1,6 @@
+! An INCLUDE line given by a macro call over several lines is honored (J3
+! ic07); a line within the arguments of a call is not one (ag19)
+text = 1 + 2
+x = include 'include_continued.inc'
+y = 1 + z
+end

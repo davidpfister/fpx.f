@@ -338,8 +338,8 @@ contains
                         else
                             do
                                 if (tmp == rst) exit
-                                call preprocess(tmp, rst, ounit, ctx%path, ctx%line, ms, stitch, st)
                                 rst = tmp
+                                call preprocess(tmp, rst, ounit, ctx%path, ctx%line, ms, stitch, st)
                             end do
                             write(ounit, '(A)') rst
                         end if

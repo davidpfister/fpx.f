@@ -1,0 +1,13 @@
+! RUN: %flang -I%S '-DFILE="defines.F90"' -DFOO=1 -DBAR=2 -E %s 2>&1 | FileCheck %s
+! CHECK: integer :: a = 1
+! CHECK: integer :: b = 2
+! CHECK: integer :: a = 3
+! CHECK: integer :: b = 4
+! RUN: %flang -E -DFOO=1 -DBAR=2 %s | FileCheck %s
+! CHECK: integer :: a = 1
+integer :: a = 5
+! CHECK: integer :: b = 2
+integer :: b = 6
+end program
+! CHECK: integer :: a = 5
+! CHECK: integer :: b = 6

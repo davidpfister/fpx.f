@@ -1,0 +1,40 @@
+! #include with a macro (J3 in18), guarded self-inclusion (in28),
+! Fortran INCLUDE lines (ic01-ic11, rs07, ag19)
+text = 5
+text = 5
+text = 5
+level = 1
+level = 2
+level = 3
+back = 2
+back = 1
+text = 5
+text = 5
+text = 5
+text = 5
+! include 'include_text.inc'
+include = 3
+include 'include_text.inc'; x = 1
+include 'not_there.inc'
+print *, "include 'include_text.inc'"
+text = 5
+
+text = 5
+
+
+first = 1
+
+
+
+
+text = 5
+
+text = 5
+
+
+
+
+other = 2
+
+
+end
