@@ -841,6 +841,7 @@ contains
                 linenum = ctx%line
                 filepath = ctx%path
             case ('pragma')
+                call check_pragma(ctx, macros, st)
                 rst = ctx%content
             case default
                 ! The line markers of other preprocessors (# 12 "file") are
@@ -877,6 +878,62 @@ contains
                 end if
             end if
         end if
+    end subroutine
+
+    !> Check the constraints on the text of a `#pragma` (J3 pr02, pr10).
+    !!
+    !! It cannot be empty, nor start with `STDF`, as written or once its
+    !! macros are expanded.
+    !!
+    !! @param[in]    ctx    Context of the directive
+    !! @param[inout] macros Macro table
+    !! @param[inout] st     State of the run
+    !!
+    !! @ingroup group_parser
+    subroutine check_pragma(ctx, macros, st)
+        type(context), intent(in)               :: ctx
+        type(macro), allocatable, intent(inout) :: macros(:)
+        type(run_state), intent(inout)          :: st
+        !private
+        character(:), allocatable :: text, expanded
+        integer :: pos, level, k
+        logical :: stitch, reserved
+
+        level = merge(LEVEL_ERROR, LEVEL_WARNING, global%strict_rules)
+        pos = index(lowercase(ctx%content), 'pragma') + len('pragma')
+        k = verify(ctx%content(pos:), ' ' // achar(9))
+        if (k == 0) then
+            call report_line(level, 'Empty #pragma directive', 'Missing text after #pragma', 1, len(ctx%content), &
+                    ctx%content, ctx%line, ctx%path, st)
+            return
+        end if
+        pos = pos + k - 1
+        text = ctx%content(pos:)
+        reserved = first_name_is(text, 'STDF')
+        if (.not. reserved .and. global%expand_macros) then
+            ! An open call is not an error: the text itself is not expanded
+            call expand_macros_to(expanded, text // ' &', macros, stitch, .true., .false., ctx)
+            reserved = first_name_is(expanded, 'STDF')
+        end if
+        if (reserved) then
+            call report_line(level, 'Reserved #pragma directive', 'The text of a #pragma cannot start with STDF', &
+                    pos, len(text), ctx%content, ctx%line, ctx%path, st)
+        end if
+    contains
+        !> Whether the first word of a text is `name`.
+        pure logical function first_name_is(str, name) result(res)
+            character(*), intent(in) :: str
+            character(*), intent(in) :: name
+            !private
+            integer :: i, j
+
+            res = .false.
+            i = verify(str, ' ' // achar(9))
+            if (i == 0) return
+            j = verify(str(i:) // ' ', IDENT_CHARS) - 1
+            res = j == len(name)
+            if (res) res = str(i:i + j - 1) == name
+        end function
     end subroutine
 
     !> Report an error or a warning on a line.

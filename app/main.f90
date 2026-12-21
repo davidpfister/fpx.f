@@ -206,6 +206,7 @@ console(main)
                     global%support_forloop = .false.
                     global%uppercase_directives = .false.
                     global%block_comments = .false.
+                    global%strict_rules = .true.
                     global%include_lines = .true.
                     global%require_include_lines = .true.
                     global%extra_macros = .false.

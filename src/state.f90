@@ -49,6 +49,7 @@ module fpx_state
     type :: cond_state
         logical :: active = .true.    !< The lines of the current branch are kept
         logical :: has_met = .false.  !< A branch of the group has already been selected
+        logical :: has_else = .false. !< The `#else` of the group has been read
     end type
 
     !> Stack of the open conditional blocks

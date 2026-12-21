@@ -75,6 +75,8 @@ not conform.
 |Continued invocations|lb07 (option R), ag17|`&` continuation inside the arguments. The blanks before a leading `&` are removed; other leading blanks separate two tokens. A line that starts with `#` inside the arguments is text, not a directive: an `#ifdef` there is not processed. An invocation continued without `&` is reported, which option R allows.|
 |Macro arguments|st01-st03, tp02, tp03, me01, rs03, ag15|An argument is expanded on its own before it is substituted, except as an operand of `#` or `##`: `S(V)` gives `"V"`, `C(V,1)` gives `V1`, `ID(ID(1))` gives `1`. An empty operand of `##` is a placemarker: `C(z,)` gives `z`. `#` doubles each `"` and reduces the blanks between tokens to one space.|
 |Variadic macros|vm01, vm05, vo01-vo09|`__VA_ARGS__` and `__VA_OPT__`.|
+|Constraints reported as errors|df06, tp07, pm12, if15|A parameter named twice; `##` at the start or end of a replacement list; `defined` as a macro name; a branch after `#else`.|
+|Constraints reported as errors with `--std`|do04, do26, do28, df34, ud02, vm03, vo01, pr02, pr10|No blank after the name of an object-like macro; a different redefinition; a predefined macro defined or undefined; `__VA_ARGS__` and `__VA_OPT__` in a macro that is not variadic; an empty `#pragma`, or one that starts with `STDF`. These are warnings outside `--std`.|
 |Recursion prevention|rs01, rs05, rse01, rse02, rse05|A macro met again in its own expansion is left as it is; an expansion that looks like a directive is not one.|
 |`#include`|in18, in20, in22, in24, in26, in28|Quoted and angled forms, or a text that expands to one of them; a missing file is an error. A file may include itself, up to 100 nested files (`MAX_INCLUDE_DEPTH`).|
 |Fortran `INCLUDE` lines|ic01-ic12, rs07, ag19|Replaced by the preprocessed text of the file, as written or given by a macro. See section 6 for the files that are not found.|
@@ -87,14 +89,6 @@ program is accepted without a message.
 
 |Id|Rules|Input|fpx|Papers|Kind|
 |:-|:----|:----|:--|:-----|:---|
-|D15|do04|`#define A+1`|Silently defines a macro named `A+1`.|The name must be followed by a blank or the end of the line.|Missing diagnostic|
-|D16|do26, df34|`#define A 1` then `#define A 2`|The second definition replaces the first.|A redefinition with a different replacement list (or different parameters) is not allowed.|Missing diagnostic|
-|D17|df06|`#define F(a,a) a`|Accepted.|A parameter name appears only once.|Missing diagnostic|
-|D18|ud02, pm12|`#undef __LINE__`, `#define defined 1`|Accepted (`__LINE__` comes back at the next line).|Predefined macros and `defined` cannot be defined or undefined.|Missing diagnostic|
-|D19|vm03|`__VA_ARGS__` in a macro that is not variadic|Left in the output.|Only allowed in a variadic macro.|Missing diagnostic|
-|D20|tp07|`#define A ## x`|Accepted.|`##` cannot start or end a replacement list.|Missing diagnostic|
-|D21|pr02, pr10|`#pragma` alone, `#pragma STDF foo`|Passed to the output.|The token list cannot be empty nor start with `STDF`.|Missing diagnostic|
-|D22|if15|`#elif` after `#else`|Accepted (the `#elif` is ignored).|`#else` ends the list of `#elif`.|Missing diagnostic|
 |D23|ws05, do28|`#define A 1    +    2`|`1    +    2`|`1 + 2`: runs of blanks in a directive line count as one space (also when two definitions are compared, see D16).|Changes output (spacing only)|
 
 ## 4 Roadmap
@@ -166,12 +160,14 @@ Tests: `tests/default/include_lines.F90`,
 3. **Fortran `INCLUDE` lines (D14).** Done: `handle_include_line` in
    `src/include.f90`. `--no-include-lines` leaves them to the compiler.
 
-### Phase 4: diagnostics for the constraints (D15-D22)
+### Phase 4: diagnostics for the constraints (D15-D22), done
 
 These rules only say what a conforming program cannot contain. fpx gives
-the right output for conforming programs; the step is to report the
-others, as errors with `--std` (warnings outside it where existing code
-relies on the current behavior, e.g. D16):
+the right output for conforming programs, and reports the others. What
+existing code relies on (e.g. D16) is an error with `--std`
+(`global%strict_rules`) and a warning outside it; the rest is always an
+error. Tests: `test_strict_rules` in `tests/test_logging.f90`, and
+`tests/default/define_rules.F90`.
 
 |Rule|Check|Where|
 |:---|:----|:----|
@@ -181,8 +177,8 @@ relies on the current behavior, e.g. D16):
 |ud02, pm12 (D18)|`#undef` of a predefined macro; `#define` or `#undef` of `defined`|`handle_define`, `handle_undef`|
 |vm03 (D19)|`__VA_ARGS__` or `__VA_OPT__` in a macro that is not variadic|`handle_define`|
 |tp07 (D20)|`##` at the start or end of a replacement list|`handle_define`|
-|pr02, pr10 (D21)|Empty `#pragma`, or one that starts with `STDF` (before or after expansion)|`process_line`, `src/parser.f90`|
-|if15 (D22)|`#elif`, `#elifdef`, `#elifndef` or `#else` after `#else`|`src/conditional.f90` (one more flag in `cond_state`)|
+|pr02, pr10 (D21)|Empty `#pragma`, or one that starts with `STDF` (before or after expansion)|`check_pragma`, `src/parser.f90`|
+|if15 (D22)|`#elif`, `#elifdef`, `#elifndef` or `#else` after `#else`|`check_else`, `src/conditional.f90`|
 
 ### Phase 5: whitespace of replacement lists (D23)
 

@@ -1,0 +1,9 @@
+! Constraints on macros and conditionals (J3 do04, do26, df34, if15, pm12,
+! ud02, vm03): they are reported (see test_strict_rules), and this is the output
+x = 1-2 + 7 + 1:2:3, 4
+a = 2
+b = +3
+c = 1 + 2 "a b"
+d = __VA_ARGS__ 1
+e = 1
+end

@@ -525,6 +525,80 @@ TESTPROGRAM(test_logging)
         open(newunit=u, file='inclines.out', status='old'); close(u, status='delete')
     END_TEST
 
+    ! Constructs that the standard forbids: each source gives one message, an
+    ! error or a warning. Some are errors with strict_rules (--std) only.
+    TEST('test_strict_rules')
+        use fpx_logging
+        use fpx_parser, only: preprocess
+        use fpx_global, only: global
+
+        integer, parameter :: nalways = 9, nstrict = 9, nvalid = 7
+        ! Lines are separated by '|'
+        character(*), parameter :: src(nalways + nstrict + nvalid) = [character(64) :: &
+                '#define F(a, b, a) a', &                       ! df06
+                '#define A ## x', &                             ! tp07
+                '#define F(x) x ##', &                          ! tp07
+                '#define defined 1', &                          ! pm12
+                '#undef defined', &                             ! pm12
+                '#define 1A 2', &
+                '#define', &
+                '#if 0|#else|#elif 1|#endif', &                 ! if15
+                '#if 1|#else|#else|#endif', &                   ! if15
+                '#define A+1', &                                ! do04
+                '#define A 1|#define A 2', &                    ! do26
+                '#define A 1|#define A() 1', &                  ! do26
+                '#define F(a) a|#define F(b) b', &              ! df34
+                '#undef __LINE__', &                            ! ud02
+                '#define __FILE__ 1', &
+                '#define F(a) __VA_ARGS__', &                   ! vm03
+                '#pragma', &                                    ! pr02
+                '#define P STDF x|#pragma P', &                 ! pr10
+                '#define A  1 +  2|#define A 1 + 2', &          ! do28
+                '#define F(a , b) a|#define F(a,b) a', &
+                '#define A 1|#undef A|#define A 2', &
+                '#define F(...) __VA_ARGS__ __VA_OPT__(x)', &
+                '#define F(a) "__VA_ARGS__" #a', &
+                '#for i in [1,2]|#define A ${i}|#endfor', &
+                '#if 0|#if 0|#else|#endif|#elif 1|#else|#endif']
+        type(diagnostic_counts) :: counts
+        logical :: verbose_saved, strict_saved, strict
+        integer :: i, k, u, start, bar
+
+        verbose_saved = verbose; verbose = .false.
+        strict_saved = global%strict_rules
+        do k = 1, 2
+            strict = k == 2
+            global%strict_rules = strict
+            do i = 1, size(src)
+                open(newunit=u, file='strict.F90', status='replace', action='write')
+                start = 1
+                do
+                    bar = index(src(i)(start:), '|')
+                    if (bar == 0) exit
+                    write(u, '(A)') src(i)(start:start + bar - 2)
+                    start = start + bar
+                end do
+                write(u, '(A)') trim(src(i)(start:))
+                close(u)
+                call preprocess('strict.F90', 'strict.out', counts)
+                if (i <= nalways) then
+                    EXPECT_EQ(counts%errors, 1)
+                    EXPECT_EQ(counts%warnings, 0)
+                else if (i <= nalways + nstrict) then
+                    EXPECT_EQ(counts%errors, merge(1, 0, strict))
+                    EXPECT_EQ(counts%warnings, merge(0, 1, strict))
+                else
+                    EXPECT_EQ(counts%errors, 0)
+                    EXPECT_EQ(counts%warnings, 0)
+                end if
+            end do
+        end do
+        global%strict_rules = strict_saved
+        verbose = verbose_saved
+        open(newunit=u, file='strict.F90', status='old'); close(u, status='delete')
+        open(newunit=u, file='strict.out', status='old'); close(u, status='delete')
+    END_TEST
+
     ! Runs share no state: sources preprocessed by the threads of an OpenMP
     ! loop (serially when OpenMP is off) give the same output and the same
     ! diagnostic counts as when they are preprocessed one after the other.

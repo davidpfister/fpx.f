@@ -79,6 +79,11 @@
 !!   off, the line is left to the compiler, which may know where the file is
 !!   (`include 'mpif.h'`).
 !!
+!! - `strict_rules`
+!!   Reports as errors the constructs that the standard forbids but that
+!!   existing code uses, such as the redefinition of a macro. When off,
+!!   they are warnings.
+!!
 !! - `disable_continuation`
 !!   Disables explicit Fortran continuation handling using trailing `&`.
 !!
@@ -200,6 +205,7 @@ module fpx_global
         logical, public                     :: block_comments = .true.  !< Recognize C comments on every line, over several lines.
         logical, public                     :: include_lines = .true.  !< Process the Fortran `INCLUDE` lines.
         logical, public                     :: require_include_lines = .false.  !< The file of an `INCLUDE` line must exist.
+        logical, public                     :: strict_rules = .false.  !< Report the constructs that the standard forbids as errors instead of warnings.
         logical, public                     :: disable_continuation = .false.  !< Disable explicit continuation using trailing `&`.
         logical, public                     :: support_dollar_insert = .true.  !< Enable `${NAME}` placeholder substitution.
         logical, public                     :: is_standalone = .false. !< Enable fpx as standalone preprocessor. .false. if used as a library

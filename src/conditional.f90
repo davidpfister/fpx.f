@@ -206,6 +206,7 @@ contains
             result = evaluate_expression(expr, macros, ctx)
         end if
         cs%depth = cs%depth + 1
+        cs%stack(cs%depth + 1)%has_else = .false.
         cs%stack(cs%depth + 1)%active = result .and. parent_active
         cs%stack(cs%depth + 1)%has_met = result
     end subroutine
@@ -232,6 +233,7 @@ contains
         defined = is_defined(name, macros)
         parent_active = is_active(cs)
         cs%depth = cs%depth + 1
+        cs%stack(cs%depth + 1)%has_else = .false.
         cs%stack(cs%depth + 1)%active = defined .and. parent_active
         cs%stack(cs%depth + 1)%has_met = defined
     end subroutine
@@ -258,6 +260,7 @@ contains
         defined = is_defined(name, macros)
         parent_active = is_active(cs)
         cs%depth = cs%depth + 1
+        cs%stack(cs%depth + 1)%has_else = .false.
         cs%stack(cs%depth + 1)%active = (.not. defined) .and. parent_active
         cs%stack(cs%depth + 1)%has_met = .not. defined
     end subroutine
@@ -289,6 +292,7 @@ contains
                     ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
+        call check_else(ctx, 'elif', cs)
 
         parent_active = cs%depth == 0 .or. cs%stack(cs%depth)%active
         ! Only evaluated when it can select this branch (as in C): the
@@ -332,6 +336,7 @@ contains
                     ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
+        call check_else(ctx, 'elifdef', cs)
 
         call directive_name_to(name, ctx, token)
         defined = is_defined(name, macros)
@@ -369,6 +374,7 @@ contains
                     ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
+        call check_else(ctx, 'elifndef', cs)
 
         call directive_name_to(name, ctx, token)
         defined = is_defined(name, macros)
@@ -402,6 +408,7 @@ contains
                     ctx%content, ctx%line, counts=ctx%counts)
             return
         end if
+        call check_else(ctx, 'else', cs)
 
         parent_active = cs%depth == 0 .or. cs%stack(cs%depth)%active
         if (.not. cs%stack(cs%depth + 1)%has_met) then
@@ -410,6 +417,30 @@ contains
         else
             cs%stack(cs%depth + 1)%active = .false.
         end if
+    end subroutine
+
+    !> Report a branch that follows the `#else` of its conditional block.
+    !!
+    !! Such a branch is never taken: `#else` is the last one (J3 if15).
+    !!
+    !! @param[in] ctx   Context of the directive
+    !! @param[in] token Directive name
+    !! @param[inout] cs Conditional state of the run
+    !!
+    !! @private
+    subroutine check_else(ctx, token, cs)
+        type(context), intent(in)               :: ctx
+        character(*), intent(in)                :: token
+        type(conditional_state), intent(inout)  :: cs
+
+        if (cs%stack(cs%depth + 1)%has_else) then
+            call report(diagnostic_report(LEVEL_ERROR, &
+                    message='Syntax error', &
+                    label=label_type('#' // token // ' after #else', 1, len_trim(ctx%content)), &
+                    source=trim(ctx%path)), &
+                    ctx%content, ctx%line, counts=ctx%counts)
+        end if
+        if (token == 'else') cs%stack(cs%depth + 1)%has_else = .true.
     end subroutine
 
     !> Process #endif - end of conditional block
