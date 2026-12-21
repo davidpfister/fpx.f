@@ -50,6 +50,8 @@ module fpx_path
     use, intrinsic :: iso_c_binding
     use fpx_string
 
+    implicit none; private
+
     public :: join, &
           is_absolute, &
           is_rooted, &

@@ -4,8 +4,6 @@
 !!
 !! Uses ToolHelp32 API to inspect running processes without external tools.
 !! No C wrappers, no shell calls.
-!!
-!! @ingroup group_process
 !! @cond
 #ifdef _WIN32
 module fpx_process_windows

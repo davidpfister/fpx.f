@@ -15,8 +15,6 @@
 !!
 !! The `ps` fallback works on Linux, macOS, FreeBSD, OpenBSD,
 !! Solaris and virtually every POSIX implementation.
-!!
-!! @ingroup group_process
 module fpx_process_posix
     use, intrinsic :: iso_fortran_env
 
@@ -66,7 +64,7 @@ contains
     !!
     !! @return executable name or empty string
     !!
-    !! @ingroup group_process
+    !! @ingroup group_process_posix
     function get_process_name_posix(pid) result(name)
         integer, intent(in) :: pid
         character(:), allocatable  :: name
@@ -77,7 +75,7 @@ contains
     !> Same as @ref get_process_name_posix, with the name returned in
     !! `name` (a deferred-length function result is not thread-safe with
     !! gfortran, see @ref fpx_compiler::get_compiler_to).
-    !! @ingroup group_process
+    !! @ingroup group_process_posix
     subroutine process_name_posix(name, pid)
         character(:), allocatable, intent(out) :: name
         integer, intent(in) :: pid
@@ -93,7 +91,7 @@ contains
     !!
     !! Returns an empty string if `/proc` is unavailable.
     !!
-    !! @ingroup group_process
+    !! @ingroup group_process_posix
     subroutine process_name_proc(name, pid)
         character(:), allocatable, intent(out) :: name
         integer, intent(in) :: pid
@@ -125,7 +123,7 @@ contains
     !!
     !! Works on Linux, macOS, FreeBSD, OpenBSD and Solaris.
     !!
-    !! @ingroup group_process
+    !! @ingroup group_process_posix
     subroutine process_name_ps(name, pid)
         character(:), allocatable, intent(out) :: name
         integer, intent(in) :: pid

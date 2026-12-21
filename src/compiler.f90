@@ -54,7 +54,7 @@ contains
     end subroutine
     
     !> Detects current compiler and prints name, vendor, and version
-    !! @ingroup group_steps_compiler
+    !! @ingroup group_fpx_compiler
     !! @b Remarks
     subroutine compilerinfo_to(res)
         character(:), allocatable, intent(out) :: res
@@ -140,7 +140,7 @@ contains
     !! - `NVFORTRAN.EXE` to `nvfortran`
     !!
     !! @return Canonical executable name.
-    !! @ingroup group_process
+    !! @ingroup group_fpx_compiler
     subroutine normalized_name_to(res, name)
         character(:), allocatable, intent(out)  :: res
         character(:), allocatable, intent(in)   :: name
@@ -168,7 +168,7 @@ contains
     !!
     !! @return `.true.` if the executable corresponds to a supported Fortran
     !! compiler.
-    !! @ingroup group_process
+    !! @ingroup group_fpx_compiler
     logical function is_compiler(name)
         character(:), allocatable, intent(in)   :: name
         !private

@@ -62,6 +62,7 @@
 !! ...
 !! @endcode
 module fpx_line
+    use fpx_string
     use fpx_path
     use fpx_logging
     use fpx_context
