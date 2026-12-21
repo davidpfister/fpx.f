@@ -1,0 +1,7 @@
+! ${NAME} is replaced by the value of the macro, in and out of #for loops
+real(8) :: a_8_b
+integer :: x_8
+c = '${KIND}' // "${KIND}"
+d = ${UNKNOWN} + $8
+real(8) :: real_8
+

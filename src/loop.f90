@@ -288,7 +288,7 @@ contains
         character(:), allocatable :: rst, tmp
         logical :: stitch
         type(string), allocatable :: params(:)
-        type(macro), allocatable :: ms(:)
+        type(macro), allocatable :: ms(:), loopvar(:)
 
         ! Reject an unmatched #endfor before touching the loop state: there is
         ! no loop body to expand, and the depth must never go negative.
@@ -312,24 +312,24 @@ contains
                 do i = 1, size_of(params)
                     lp%fmacros(lp%depth + 1)%value = params(i)
                     lp%fmacros(lp%depth + 1)%active = .true.
-                    ms = [lp%fmacros(lp%depth + 1), macros]
+                    loopvar = [lp%fmacros(lp%depth + 1)]
+                    ms = [loopvar, macros]
                     !do j = 1, lp%bodies(lp%depth + 1)%nlines
                     do j = 1, lp%bodies(lp%depth + 1)%nlines  !size_of(lp%bodies(lp%depth + 1)%lines)
-                        if (head(lp%bodies(lp%depth + 1)%lines(j)%chars) == '#') then
-                            if (len(lp%bodies(lp%depth + 1)%lines(j)%chars) == 1) then
-                                return
-                            else
-                                call expand_macros_to(rst, lp%bodies(lp%depth + 1)%lines(j)%chars, ms, stitch, &
-                                        global%implicit_continuation, global%support_dollar_insert, ctx)
-                                rst = adjustl(rst)
-                                call preprocess(tmp, rst, ounit, ctx%path, ctx%line, ms, stitch, st)
-                            end if
-                        else
-                            call expand_macros_to(rst, lp%bodies(lp%depth + 1)%lines(j)%chars, ms, stitch, &
-                                    global%implicit_continuation, global%support_dollar_insert, ctx)
-                            rst = adjustl(rst)
-                            call preprocess(tmp, rst, ounit, ctx%path, ctx%line, ms, stitch, st)
+                        if (lp%bodies(lp%depth + 1)%lines(j)%chars == '#') return
+                        ! Each level only replaces its own variable. The other macros
+                        ! are expanded by the outermost level, once the variables of
+                        ! all levels are replaced: the operands of '#' and '##' are
+                        ! not expanded, so CONCAT(a_,T) needs the value of T.
+                        call expand_macros_to(rst, lp%bodies(lp%depth + 1)%lines(j)%chars, loopvar, stitch, &
+                                global%implicit_continuation, global%support_dollar_insert, ctx)
+                        if (lp%depth == 0) then
+                            call expand_macros_to(tmp, rst, ms, stitch, global%implicit_continuation, &
+                                    global%support_dollar_insert, ctx)
+                            call move_alloc(tmp, rst)
                         end if
+                        rst = adjustl(rst)
+                        call preprocess(tmp, rst, ounit, ctx%path, ctx%line, ms, stitch, st)
 
                         if (lp%depth > 0) then
                             if (len_trim(tmp) > 0) then

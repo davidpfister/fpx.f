@@ -668,7 +668,7 @@ contains
                 rst = trimmed_line
             else
                 call expand_all_to(rst, ctx, macros, stch, global%extra_macros, global%implicit_continuation, &
-                        global%implicit_continuation, &
+                        global%support_dollar_insert, &
                         final=st%at_end_of_file .or. global%disable_continuation)
                 rst = adjustl(rst)
             end if

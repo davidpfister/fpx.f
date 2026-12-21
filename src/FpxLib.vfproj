@@ -64,7 +64,6 @@
 		<File RelativePath=".\define.f90"/>
 		<File RelativePath=".\diagnostics.f90"/>
 		<File RelativePath=".\global.f90"/>
-		<File RelativePath=".\graph.f90"/>
 		<File RelativePath=".\include.f90"/>
 		<File RelativePath=".\line.f90"/>
 		<File RelativePath=".\logging.f90"/>

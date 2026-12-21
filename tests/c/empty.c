@@ -1,8 +1,8 @@
 #define PASTE(a,b) a ## b
 #define EMPTY
 PASTE(EMPTY,123)
-// EXPECT: 123
+// EXPECT: EMPTY123 (an operand of ## is not expanded)
 PASTE(123,EMPTY)
-// EXPECT: 123
+// EXPECT: 123EMPTY
 PASTE(EMPTY,EMPTY)
-// EXPECT: nothing (placemarker removed)
+// EXPECT: EMPTYEMPTY

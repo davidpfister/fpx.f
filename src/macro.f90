@@ -8,7 +8,7 @@
 !! - C++20/C23-style `__VA_OPT__` handling for optional variadic content
 !! - Parameter stringification (`#param`) and token pasting (`##`)
 !! - Built-in predefined macros: `__FILE__`, `__FILENAME__`, `__LINE__`, `__DATE__`, `__TIME__`, `__TIMESTAMP__`, `__FUNC__`
-!! - Recursive expansion with circular dependency detection via digraph analysis
+!! - Recursive expansion, where a macro is disabled while its own result is rescanned (C11 6.10.3.4)
 !! - Dynamic macro table of `macro` objects with efficient addition, lookup, removal
 !! - Full support for nested macro calls and proper argument handling
 !!
@@ -17,7 +17,7 @@
 !!
 !! @par Expansion Model
 !! Macros are expanded recursively.
-!! Circular dependencies are detected through dependency graph analysis.
+!! A macro met again inside its own expansion is left as it is, as in C.
 !! Macro lookup is currently linear in the number of defined macros.
 !!
 !! @par Expansion Pipeline
@@ -59,7 +59,6 @@ module fpx_macro
     use fpx_constants
     use fpx_logging
     use fpx_path
-    use fpx_graph
     use fpx_string
     use fpx_date
     use fpx_logging
@@ -151,6 +150,26 @@ module fpx_macro
     !! (the C "painted blue" rule). A marked name is never expanded; the marker
     !! is removed by @ref expand_macros before the text is returned.
     character(*), parameter :: NOEXPAND = achar(1)
+
+    !> Marker put before `__VA_ARGS__` when it is an operand of `##`, whose
+    !! arguments are not expanded.
+    !! @private
+    character(*), parameter :: RAWARG = achar(2)
+
+    !> Marker put before `__VA_ARGS__` when `#` makes a string of it.
+    !! @private
+    character(*), parameter :: STRARG = achar(4)
+
+    !> Stands for a `##` of the replacement text while the arguments are
+    !! substituted: a `##` that comes from an argument is not an operator.
+    !! It has the length of `##`.
+    !! @private
+    character(*), parameter :: PASTE_OP = achar(5) // achar(5)
+
+    !> Stands for an empty argument used as an operand of `##` (the C
+    !! placemarker), until the operands are pasted.
+    !! @private
+    character(*), parameter :: PLACEMARKER = achar(3)
 
     !> Construct a new macro definition.
     !!
@@ -483,18 +502,16 @@ contains
         logical, intent(in), optional           :: keep_marks
         logical, intent(in), optional           :: final
         !private
-        integer :: imacro, paren_level, k
-        type(digraph) :: graph
+        integer :: paren_level, k
         logical :: keep, last, unclosed
         character(:), allocatable :: unclosed_name
 
-        imacro = 0; paren_level = 0
+        paren_level = 0
         last = .false.; if (present(final)) last = final
-        graph = digraph(size(macros))
         stitch = .false.
         keep = .false.; if (present(keep_marks)) keep = keep_marks
 
-        call expand_macros_internal(expanded, line, imacro, macros)
+        call expand_macros_internal(expanded, line, macros)
         ! Checked on the final text: a call left open by an intermediate
         ! expansion may have been completed by the rest of the line.
         call open_call(unclosed_name, expanded)
@@ -525,380 +542,394 @@ contains
         end if
     contains
         !> @private
-        recursive subroutine expand_macros_internal(expanded, line, imacro, macros)
+        recursive subroutine expand_macros_internal(expanded, line, macros)
             character(:), allocatable, intent(out)  :: expanded
             character(*), intent(in)                :: line
-            integer, intent(in)                     :: imacro
             type(macro), allocatable, intent(inout) :: macros(:)
             !private
-            character(:), allocatable :: args_str, temp, va_args, part
+            character(:), allocatable :: temp, va_args, va_expanded, part
             character(:), allocatable :: token1, token2, prefix, suffix
-            type(string), allocatable :: arg_values(:)
+            type(string), allocatable :: arg_values(:)     ! Arguments as written
+            type(string), allocatable :: arg_expanded(:)   ! Arguments fully expanded, when needed
             integer :: c, i, j, k, n, pos, start, arg_start, nargs
-            integer :: m_start, m_end, token1_start, token2_stop
-            logical :: isopened, found
+            integer :: m_start, m_end, token1_start, token2_stop, last, va_start
+            logical :: isopened
             character :: quote, aquote
-            integer, allocatable :: indexes(:)
-            logical :: exists, hasfunc
 
             expanded = line
             if (size(macros) == 0) return
-            isopened = .false.; hasfunc = .false.
+            call update_func_macro(expanded, macros)
+            if (dollar_insert) call insert_placeholders(expanded, macros)
 
-            do i = 1, size(macros)
-                n = len_trim(macros(i)); if (n == 0) cycle
-                c = 0
-                isopened = .false.  ! each macro scans the line from its start
-                do while (c < len_trim(expanded))
-                    c = c + 1
-                    if (expanded(c:c) == '"' .or. expanded(c:c) == "'") then
-                        if (.not. isopened) then
-                            isopened = .true.
-                            quote = expanded(c:c)
-                        else
-                            if (expanded(c:c) == quote) isopened = .false.
-                        end if
+            ! The line is read from left to right, and the call met first is
+            ! replaced first, with its arguments as they are written: they are
+            ! expanded when they are substituted, and not at all next to '#'
+            ! and '##' (C11 6.10.3.1).
+            isopened = .false.
+            c = 0
+            do while (c < len_trim(expanded))
+                c = c + 1
+                if (expanded(c:c) == '"' .or. expanded(c:c) == "'") then
+                    if (.not. isopened) then
+                        isopened = .true.
+                        quote = expanded(c:c)
+                    else
+                        if (expanded(c:c) == quote) isopened = .false.
                     end if
-                    if (isopened) cycle
-                    if (c + n - 1 > len_trim(expanded)) exit
+                end if
+                if (isopened) cycle
 
-                    if (.not. hasfunc) then
-                        call update_func_macro(expanded, macros)
-                        hasfunc = .true.
+                ! Macro whose name starts here, if any
+                if (c > 1) then
+                    if (.not. is_boundary(expanded(c - 1:c - 1))) cycle
+                end if
+                last = len_trim(expanded)
+                i = 0
+                do k = 1, size(macros)
+                    n = len_trim(macros(k))
+                    if (n == 0 .or. c + n - 1 > last) cycle
+                    if (.not. expanded(c:c + n - 1) == macros(k)) cycle
+                    if (c + n - 1 < last) then
+                        if (.not. is_boundary(expanded(c + n:c + n))) cycle
                     end if
+                    i = k
+                    exit
+                end do
+                if (i == 0) cycle
+                if (macros(i)%expanding) then
+                    ! Met again inside its own expansion: left as it is, without
+                    ! a diagnostic, as in the C preprocessor. The marker keeps the
+                    ! later rescans of this line from expanding it.
+                    expanded = expanded(:c - 1) // NOEXPAND // expanded(c:)
+                    c = c + n
+                    cycle
+                end if
 
-                    ! Placeholder expansion: ${NAME}
-                    if (dollar_insert) then
-                        if (expanded(c:c) == '$') then
-                            if (c < len_trim(expanded)) then
-                                if (expanded(c + 1:c + 1) == '{') then
-                                    j = c + 2
-                                    do while (j <= len_trim(expanded))
-                                        if (expanded(j:j) == '}') exit
-                                        j = j + 1
-                                    end do
-
-                                    if (j <= len_trim(expanded)) then
-                                        token1 = trim(expanded(c + 2:j - 1))
-                                        if (is_defined(token1, macros, idx=k)) then
-                                            temp = macros(k)%value
-                                            if (len(temp) == 0 .and. .not. macros(k)%active) then
-                                                c = j
-                                            else
-                                                expanded = expanded(:c - 1) // temp // expanded(j + 1:)
-                                                if (len(temp) /= 0) then
-                                                    c = c + len_trim(temp) - 1
-                                                end if
-                                            end if
-                                            cycle
-                                        end if
+                pos = c
+                c = c + n - 1
+                m_start = pos
+                start = pos + n
+                if (macros(i)%is_function) then
+                    if (start <= len(expanded)) then
+                        if (expanded(start:start) == '(') then
+                            paren_level = 1
+                            arg_start = start + 1
+                            va_start = arg_start
+                            nargs = 0
+                            if (allocated(arg_values)) deallocate(arg_values)
+                            allocate(arg_values(MAX_PARAMS))
+                            aquote = ' '
+                            j = arg_start
+                            do while (j <= len(expanded) .and. paren_level > 0)
+                                ! Parentheses and commas inside a string literal
+                                ! do not delimit arguments.
+                                if (aquote /= ' ') then
+                                    if (expanded(j:j) == aquote) aquote = ' '
+                                else if (expanded(j:j) == '"' .or. expanded(j:j) == "'") then
+                                    aquote = expanded(j:j)
+                                else
+                                    if (expanded(j:j) == '(') paren_level = paren_level + 1
+                                    if (expanded(j:j) == ')') paren_level = paren_level - 1
+                                    if (paren_level == 1 .and. expanded(j:j) == ',' .or. paren_level == 0) then
+                                        ! The argument list grows as needed: a call
+                                        ! has no limit on its number of arguments.
+                                        if (nargs == size(arg_values)) arg_values = [arg_values, arg_values]
+                                        nargs = nargs + 1
+                                        arg_values(nargs) = trim(adjustl(expanded(arg_start:j - 1)))
+                                        arg_start = j + 1
+                                        if (nargs == size(macros(i)%params)) va_start = arg_start
                                     end if
                                 end if
+                                j = j + 1
+                            end do
+                            ! No ')' on this line: the call may be completed by the next
+                            ! line, so it is left as it is. expand_macros reports it if
+                            ! the line is not continued.
+                            if (paren_level > 0) cycle
+                            ! F() passes no argument to a macro without parameters
+                            if (nargs == 1 .and. size(macros(i)%params) == 0 .and. .not. macros(i)%is_variadic) then
+                                if (len(arg_values(1)%chars) == 0) nargs = 0
                             end if
-                        end if
-                    end if
+                            m_end = j - 1
+                            temp = trim(macros(i)%value)
 
-                    found = .false.
-                    if (expanded(c:c + n - 1) == macros(i)) then
-                        found = .true.
-                        if (len_trim(expanded(c:)) > n) then
-                            found = is_boundary(expanded(c + n:c + n))
-                        end if
-                        if (found .and. c > 1) then
-                            found = is_boundary(expanded(c - 1:c - 1))
-                        end if
-                    end if
-
-                    if (found) then
-                        pos = c
-                        c = c + n - 1
-                        m_start = pos
-                        start = pos + n
-                        if (macros(i)%is_function) then
-                            if (start <= len(expanded)) then
-                                if (expanded(start:start) == '(') then
-                                    paren_level = 1
-                                    arg_start = start + 1
-                                    nargs = 0
-                                    if (allocated(arg_values)) deallocate(arg_values)
-                                    allocate(arg_values(MAX_PARAMS))
-                                    aquote = ' '
-                                    j = arg_start
-                                    do while (j <= len(expanded) .and. paren_level > 0)
-                                        ! Parentheses and commas inside a string literal
-                                        ! do not delimit arguments.
-                                        if (aquote /= ' ') then
-                                            if (expanded(j:j) == aquote) aquote = ' '
-                                        else if (expanded(j:j) == '"' .or. expanded(j:j) == "'") then
-                                            aquote = expanded(j:j)
-                                        else
-                                            if (expanded(j:j) == '(') paren_level = paren_level + 1
-                                            if (expanded(j:j) == ')') paren_level = paren_level - 1
-                                            if (paren_level == 1 .and. expanded(j:j) == ',' .or. paren_level == 0) then
-                                                ! The argument list grows as needed: a call
-                                                ! has no limit on its number of arguments.
-                                                if (nargs == size(arg_values)) arg_values = [arg_values, arg_values]
-                                                nargs = nargs + 1
-                                                arg_values(nargs) = trim(adjustl(expanded(arg_start:j - 1)))
-                                                arg_start = j + 1
-                                            end if
-                                        end if
-                                        j = j + 1
-                                    end do
-                                    ! No ')' on this line: the call may be completed by the next
-                                    ! line, so it is left as it is. expand_macros reports it if
-                                    ! the line is not continued.
-                                    if (paren_level > 0) cycle
-                                    ! F() passes no argument to a macro without parameters
-                                    if (nargs == 1 .and. size(macros(i)%params) == 0 .and. .not. macros(i)%is_variadic) then
-                                        if (len(arg_values(1)%chars) == 0) nargs = 0
-                                    end if
-                                    m_end = j - 1
-                                    args_str = expanded(start:m_end)
-                                    temp = trim(macros(i)%value)
-
-                                    if (macros(i)%is_variadic) then
-                                        if (nargs < size(macros(i)%params)) then
-                                            call report(diagnostic_report(LEVEL_ERROR, &
-                                                    message='Variadic macro issue', &
-                                                    label=label_type('Too few arguments for macro ' // macros(i), start, m_end - &
-                                                    start), &
-                                                    source=trim(ctx%path)), &
-                                                    expanded, ctx%line, counts=ctx%counts)
-                                            cycle
-                                        end if
-                                        va_args = ''
-                                        do j = size(macros(i)%params) + 1, nargs
-                                            if (j > size(macros(i)%params) + 1) va_args = va_args // ', '
-                                            va_args = va_args // arg_values(j)
-                                        end do
-                                    else if (nargs /= size(macros(i)%params)) then
-                                        call report(diagnostic_report(LEVEL_ERROR, &
-                                                message='Function-like macro issue', &
-                                                label=label_type('Incorrect number of arguments for macro ' // macros(i), start, &
-                                                m_end - start), &
-                                                source=trim(ctx%path)), &
-                                                expanded, ctx%line, counts=ctx%counts)
-                                        cycle
-                                    end if
-
-                                    ! Substitute the parameters in a single pass over the body:
-                                    ! each name is replaced by its argument once, and the inserted
-                                    ! text is never scanned again, so an argument that looks like
-                                    ! another parameter (F(b,1) with F(a,b)) is kept as it is.
-                                    argbck: block
-                                        integer :: c1, e1, r
-                                        logical :: opened
-                                        character(:), allocatable :: subst, word
-
-                                        subst = ''
-                                        opened = .false.
-                                        c1 = 1
-                                        do while (c1 <= len_trim(temp))
-                                            if (temp(c1:c1) == '"') opened = .not. opened
-                                            if (opened .or. is_boundary(temp(c1:c1)) .or. temp(c1:c1) == NOEXPAND) then
-                                                subst = subst // temp(c1:c1)
-                                                c1 = c1 + 1
-                                                cycle
-                                            end if
-                                            ! A whole name (or number): [A-Za-z0-9_]+
-                                            e1 = c1
-                                            do while (e1 < len_trim(temp))
-                                                if (is_boundary(temp(e1 + 1:e1 + 1)) .or. temp(e1 + 1:e1 + 1) == NOEXPAND) exit
-                                                e1 = e1 + 1
-                                            end do
-                                            word = temp(c1:e1)
-                                            c1 = e1 + 1
-                                            k = 0
-                                            do j = 1, size(macros(i)%params)
-                                                if (word == trim(macros(i)%params(j)%chars)) then
-                                                    k = j
-                                                    exit
-                                                end if
-                                            end do
-                                            if (len(subst) > 0) then
-                                                if (subst(len(subst):) == NOEXPAND) k = 0  ! painted name
-                                            end if
-                                            if (k == 0) then
-                                                subst = subst // word
-                                                cycle
-                                            end if
-                                            ! '#' before a parameter (but not '##') stringifies the argument
-                                            r = len_trim(subst)
-                                            if (r > 0) then
-                                                if (subst(r:r) == '#') then
-                                                    if (r == 1) then
-                                                        subst = '"' // arg_values(k)%chars // '"'
-                                                        cycle
-                                                    else if (subst(r - 1:r - 1) /= '#') then
-                                                        subst = subst(:r - 1) // '"' // arg_values(k)%chars // '"'
-                                                        cycle
-                                                    end if
-                                                end if
-                                            end if
-                                            subst = subst // arg_values(k)%chars
-                                        end do
-                                        temp = trim(subst)
-                                    end block argbck
-
-                                    ! Handle concatenation (##) first with immediate substitution
-                                    block
-                                        pos = 1
-                                        do while (pos > 0)
-                                            pos = index(temp, '##')
-                                            if (pos > 0) then
-                                                ! Find token1 (before ##): the last word before the operator.
-                                                ! The text before it keeps its spacing; the blanks around
-                                                ! '##' are dropped.
-                                                k = len_trim(temp(:pos - 1))
-                                                if (k <= 0) then
-                                                    call report(diagnostic_report(LEVEL_ERROR, &
-                                                            message='Syntax error', &
-                                                            label=label_type('No token before ##', pos, 2), &
-                                                            source=trim(ctx%path)), &
-                                                            temp, ctx%line, counts=ctx%counts)
-                                                    ! Drop the operator, or the same '##' is found forever.
-                                                    temp = trim(adjustl(temp(pos + 2:)))
-                                                    cycle
-                                                end if
-
-                                                token1_start = index(temp(:k), ' ', back=.true.) + 1
-                                                prefix = temp(:token1_start - 1)
-                                                token1 = temp(token1_start:k)
-
-                                                ! Find token2 (after ##)
-                                                k = pos + 2
-                                                if (k > len_trim(temp)) then
-                                                    call report(diagnostic_report(LEVEL_ERROR, &
-                                                            message='Syntax error', &
-                                                            label=label_type('No token after ##', pos, 2), &
-                                                            source=trim(ctx%path)), &
-                                                            temp, ctx%line, counts=ctx%counts)
-                                                    ! Drop the operator, or the same '##' is found forever.
-                                                    temp = trim(temp(:pos - 1))
-                                                    cycle
-                                                end if
-
-                                                suffix = ''
-                                                token2 = adjustl(temp(k:))
-                                                token2_stop = index(token2, ' ')
-                                                if (token2_stop > 0) then
-                                                    suffix = token2(token2_stop:)
-                                                    token2 = token2(:token2_stop - 1)
-                                                end if
-
-                                                ! Concatenate, replacing the full 'token1 ## token2' pattern
-                                                if (is_defined(token1, macros, idx=k)) then
-                                                    call expand_macros_internal(part, token1, imacro, macros)
-                                                    call move_alloc(part, token1)
-                                                end if
-                                                if (is_defined(token2, macros, idx=k)) then
-                                                    call expand_macros_internal(part, token2, imacro, macros)
-                                                    call move_alloc(part, token2)
-                                                end if
-
-                                                temp = trim(prefix // trim(token1) // trim(token2) // suffix)
-                                            end if
-                                        end do
-                                    end block
-
-                                    ! Substitute __VA_OPT__ and __VA_ARGS__
-                                    vabck: block
-                                        integer :: p0, q, lvl
-
-                                        if (macros(i)%is_variadic) then
-                                            ! __VA_OPT__(content) gives content when variable
-                                            ! arguments are passed, and nothing otherwise. The
-                                            ! closing ')' is the one matching the opening '('.
-                                            p0 = 1
-                                            do
-                                                pos = index(temp(p0:), '__VA_OPT__')
-                                                if (pos == 0) exit
-                                                pos = p0 + pos - 1
-                                                q = pos + len('__VA_OPT__')
-                                                do while (q <= len(temp))
-                                                    if (temp(q:q) /= ' ') exit
-                                                    q = q + 1
-                                                end do
-                                                if (q > len(temp)) exit
-                                                if (temp(q:q) /= '(') then
-                                                    p0 = q
-                                                    cycle
-                                                end if
-                                                start = q
-                                                lvl = 0
-                                                do q = start, len(temp)
-                                                    if (temp(q:q) == '(') lvl = lvl + 1
-                                                    if (temp(q:q) == ')') lvl = lvl - 1
-                                                    if (lvl == 0) exit
-                                                end do
-                                                if (lvl /= 0) exit  ! unbalanced: left as it is
-                                                if (len_trim(va_args) > 0) then
-                                                    token1 = temp(start + 1:q - 1)
-                                                else
-                                                    token1 = ''
-                                                end if
-                                                prefix = trim(temp(:pos - 1))
-                                                temp = prefix // token1 // temp(q + 1:)
-                                                p0 = len(prefix) + len(token1) + 1
-                                            end do
-
-                                            ! Every __VA_ARGS__, keeping the text that follows it.
-                                            ! The inserted arguments are not scanned again.
-                                            p0 = 1
-                                            do
-                                                pos = index(temp(p0:), '__VA_ARGS__')
-                                                if (pos == 0) exit
-                                                pos = p0 + pos - 1
-                                                temp = temp(:pos - 1) // va_args // temp(pos + len('__VA_ARGS__'):)
-                                                p0 = pos + len(va_args)
-                                            end do
-                                            temp = trim(temp)
-                                        end if
-                                    end block vabck
-
-                                    call graph%add_edge(imacro, i)
-                                    if (.not. graph%is_circular(i)) then
-                                        call expand_macros_internal(part, temp, i, macros)  ! Only for nested macros
-                                        call move_alloc(part, temp)
-                                    else
-                                        ! A macro met again inside its own expansion is left as it
-                                        ! is, without a diagnostic, as in the C preprocessor. The
-                                        ! marker keeps later rescans of this line from expanding it.
-                                        expanded = expanded(:m_start - 1) // NOEXPAND // expanded(m_start:)
-                                        c = c + 1
-                                        cycle
-                                    end if
-                                    expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
-                                    ! Resume after the replacement, which is already expanded:
-                                    ! scanning it again would read the closing quote of a string
-                                    ! it contains as an opening one, and skip the rest of the line.
-                                    c = m_start + len_trim(temp) - 1
+                            if (macros(i)%is_variadic) then
+                                if (nargs < size(macros(i)%params)) then
+                                    call report(diagnostic_report(LEVEL_ERROR, &
+                                            message='Variadic macro issue', &
+                                            label=label_type('Too few arguments for macro ' // macros(i), start, m_end - &
+                                            start), &
+                                            source=trim(ctx%path)), &
+                                            expanded, ctx%line, counts=ctx%counts)
+                                    ! Marked, or a later rescan would report it again
+                                    expanded = expanded(:m_start - 1) // NOEXPAND // expanded(m_start:)
+                                    c = c + 1
+                                    cycle
                                 end if
-                            end if
-                        else
-                            m_end = start - 1
-                            if (macros(i)%expanding) then
-                                ! Met again inside its own expansion: left as it is, without
-                                ! a diagnostic, as in the C preprocessor. The marker keeps the
-                                ! later rescans of this line from expanding it.
+                                va_args = ''
+                                do j = size(macros(i)%params) + 1, nargs
+                                    if (j > size(macros(i)%params) + 1) va_args = va_args // ', '
+                                    va_args = va_args // arg_values(j)
+                                end do
+                            else if (nargs /= size(macros(i)%params)) then
+                                call report(diagnostic_report(LEVEL_ERROR, &
+                                        message='Function-like macro issue', &
+                                        label=label_type('Incorrect number of arguments for macro ' // macros(i), start, &
+                                        m_end - start), &
+                                        source=trim(ctx%path)), &
+                                        expanded, ctx%line, counts=ctx%counts)
+                                ! Marked, or a later rescan would report it again
                                 expanded = expanded(:m_start - 1) // NOEXPAND // expanded(m_start:)
                                 c = c + 1
                                 cycle
                             end if
-                            ! Rescan the replacement text on its own while the macro is
-                            ! disabled, then splice it in and rescan the line, so that a
-                            ! function-like macro name produced by the replacement can pick
-                            ! up its arguments from the rest of the line.
+
+                            if (allocated(arg_expanded)) deallocate(arg_expanded)
+                            allocate(arg_expanded(nargs))
+
+                            ! Substitute the parameters in a single pass over the body:
+                            ! each name is replaced by its argument once, and the inserted
+                            ! text is never scanned again, so an argument that looks like
+                            ! another parameter (F(b,1) with F(a,b)) is kept as it is.
+                            ! The argument is expanded first, except next to '#' and '##'.
+                            argbck: block
+                                integer :: c1, e1, r, w1
+                                logical :: opened, raw
+                                character(:), allocatable :: subst, word
+
+                                subst = ''
+                                opened = .false.
+                                c1 = 1
+                                do while (c1 <= len_trim(temp))
+                                    if (temp(c1:c1) == '"') opened = .not. opened
+                                    if (.not. opened .and. c1 < len_trim(temp)) then
+                                        if (temp(c1:c1 + 1) == '##') then
+                                            subst = subst // PASTE_OP
+                                            c1 = c1 + 2
+                                            cycle
+                                        end if
+                                    end if
+                                    if (opened .or. is_boundary(temp(c1:c1)) .or. temp(c1:c1) == NOEXPAND) then
+                                        subst = subst // temp(c1:c1)
+                                        c1 = c1 + 1
+                                        cycle
+                                    end if
+                                    ! A whole name (or number): [A-Za-z0-9_]+
+                                    e1 = c1
+                                    do while (e1 < len_trim(temp))
+                                        if (is_boundary(temp(e1 + 1:e1 + 1)) .or. temp(e1 + 1:e1 + 1) == NOEXPAND) exit
+                                        e1 = e1 + 1
+                                    end do
+                                    word = temp(c1:e1)
+                                    w1 = c1
+                                    c1 = e1 + 1
+                                    k = 0
+                                    do j = 1, size(macros(i)%params)
+                                        if (word == trim(macros(i)%params(j)%chars)) then
+                                            k = j
+                                            exit
+                                        end if
+                                    end do
+                                    if (len(subst) > 0) then
+                                        if (subst(len(subst):) == NOEXPAND) k = 0  ! painted name
+                                    end if
+                                    ! An operand of '##' is used as it is written
+                                    raw = starts_with(adjustl(temp(c1:)), '##')
+                                    r = len_trim(temp(:w1 - 1))
+                                    if (r > 1) raw = raw .or. temp(r - 1:r) == '##'
+                                    if (k == 0) then
+                                        if (macros(i)%is_variadic .and. word == '__VA_ARGS__') then
+                                            if (raw) then
+                                                subst = subst // RAWARG
+                                            else if (r > 0) then
+                                                ! '#' stringifies all the variable arguments, commas included
+                                                if (temp(r:r) == '#') then
+                                                    subst = subst(:len_trim(subst) - 1) // STRARG // word
+                                                    cycle
+                                                end if
+                                            end if
+                                        end if
+                                        subst = subst // word
+                                        cycle
+                                    end if
+                                    ! '#' before a parameter (but not '##') stringifies the argument
+                                    if (r > 0 .and. .not. raw) then
+                                        if (temp(r:r) == '#') then
+                                            call stringize(part, arg_values(k)%chars)
+                                            subst = subst(:len_trim(subst) - 1) // part
+                                            cycle
+                                        end if
+                                    end if
+                                    if (raw) then
+                                        subst = subst // arg_values(k)%chars
+                                        if (len(arg_values(k)%chars) == 0) subst = subst // PLACEMARKER
+                                    else
+                                        call expand_argument(arg_expanded(k), arg_values(k), macros)
+                                        subst = subst // arg_expanded(k)%chars
+                                    end if
+                                end do
+                                temp = trim(subst)
+                            end block argbck
+
+                            ! Handle concatenation (##) first with immediate substitution
+                            block
+                                pos = 1
+                                do while (pos > 0)
+                                    pos = index(temp, PASTE_OP)
+                                    if (pos > 0) then
+                                        ! Find token1 (before ##): the last word before the operator.
+                                        ! The text before it keeps its spacing; the blanks around
+                                        ! '##' are dropped.
+                                        k = len_trim(temp(:pos - 1))
+                                        if (k <= 0) then
+                                            call report(diagnostic_report(LEVEL_ERROR, &
+                                                    message='Syntax error', &
+                                                    label=label_type('No token before ##', pos, 2), &
+                                                    source=trim(ctx%path)), &
+                                                    show_operators(temp), ctx%line, counts=ctx%counts)
+                                            ! Drop the operator, or the same '##' is found forever.
+                                            temp = trim(adjustl(temp(pos + 2:)))
+                                            cycle
+                                        end if
+
+                                        token1_start = index(temp(:k), ' ', back=.true.) + 1
+                                        prefix = temp(:token1_start - 1)
+                                        token1 = temp(token1_start:k)
+
+                                        ! Find token2 (after ##)
+                                        k = pos + 2
+                                        if (k > len_trim(temp)) then
+                                            call report(diagnostic_report(LEVEL_ERROR, &
+                                                    message='Syntax error', &
+                                                    label=label_type('No token after ##', pos, 2), &
+                                                    source=trim(ctx%path)), &
+                                                    show_operators(temp), ctx%line, counts=ctx%counts)
+                                            ! Drop the operator, or the same '##' is found forever.
+                                            temp = trim(temp(:pos - 1))
+                                            cycle
+                                        end if
+
+                                        suffix = ''
+                                        token2 = adjustl(temp(k:))
+                                        token2_stop = index(token2, ' ')
+                                        if (token2_stop > 0) then
+                                            suffix = token2(token2_stop:)
+                                            token2 = token2(:token2_stop - 1)
+                                        end if
+
+                                        ! Concatenate, replacing the full 'token1 ## token2' pattern
+                                        temp = trim(prefix // trim(token1) // trim(token2) // suffix)
+                                    end if
+                                end do
+                            end block
+
+                            ! The operands are pasted: drop the placemarkers
+                            pos = index(temp, PLACEMARKER)
+                            do while (pos > 0)
+                                temp = temp(:pos - 1) // temp(pos + 1:)
+                                pos = index(temp, PLACEMARKER)
+                            end do
+
+                            ! Substitute __VA_OPT__ and __VA_ARGS__
+                            vabck: block
+                                integer :: p0, q, lvl
+
+                                if (macros(i)%is_variadic) then
+                                    ! __VA_OPT__(content) gives content when variable
+                                    ! arguments are passed, and nothing otherwise. The
+                                    ! closing ')' is the one matching the opening '('.
+                                    p0 = 1
+                                    do
+                                        pos = index(temp(p0:), '__VA_OPT__')
+                                        if (pos == 0) exit
+                                        pos = p0 + pos - 1
+                                        q = pos + len('__VA_OPT__')
+                                        do while (q <= len(temp))
+                                            if (temp(q:q) /= ' ') exit
+                                            q = q + 1
+                                        end do
+                                        if (q > len(temp)) exit
+                                        if (temp(q:q) /= '(') then
+                                            p0 = q
+                                            cycle
+                                        end if
+                                        start = q
+                                        lvl = 0
+                                        do q = start, len(temp)
+                                            if (temp(q:q) == '(') lvl = lvl + 1
+                                            if (temp(q:q) == ')') lvl = lvl - 1
+                                            if (lvl == 0) exit
+                                        end do
+                                        if (lvl /= 0) exit  ! unbalanced: left as it is
+                                        if (len_trim(va_args) > 0) then
+                                            token1 = temp(start + 1:q - 1)
+                                        else
+                                            token1 = ''
+                                        end if
+                                        prefix = trim(temp(:pos - 1))
+                                        temp = prefix // token1 // temp(q + 1:)
+                                        p0 = len(prefix) + len(token1) + 1
+                                    end do
+
+                                    ! Every __VA_ARGS__, keeping the text that follows it.
+                                    ! The inserted arguments are not scanned again. They are
+                                    ! expanded, except when they were an operand of '#' or '##'.
+                                    va_expanded = ''
+                                    if (index(temp, '__VA_ARGS__') > 0) then
+                                        do j = size(macros(i)%params) + 1, nargs
+                                            call expand_argument(arg_expanded(j), arg_values(j), macros)
+                                            if (j > size(macros(i)%params) + 1) va_expanded = va_expanded // ', '
+                                            va_expanded = va_expanded // arg_expanded(j)%chars
+                                        end do
+                                    end if
+                                    p0 = 1
+                                    do
+                                        pos = index(temp(p0:), '__VA_ARGS__')
+                                        if (pos == 0) exit
+                                        pos = p0 + pos - 1
+                                        q = pos + len('__VA_ARGS__')
+                                        part = va_expanded
+                                        if (pos > 1) then
+                                            if (temp(pos - 1:pos - 1) == RAWARG) then
+                                                part = va_args
+                                                pos = pos - 1
+                                            else if (temp(pos - 1:pos - 1) == STRARG) then
+                                                call stringize(part, expanded(va_start:m_end - 1))
+                                                pos = pos - 1
+                                            end if
+                                        end if
+                                        temp = temp(:pos - 1) // part // temp(q:)
+                                        p0 = pos + len(part)
+                                    end do
+                                    temp = trim(temp)
+                                end if
+                            end block vabck
+
+                            ! Rescan the result for nested macros, while this one is disabled
                             macros(i)%expanding = .true.
-                            call expand_macros_internal(temp, trim(macros(i)%value), i, macros)
+                            call expand_macros_internal(part, temp, macros)
                             macros(i)%expanding = .false.
+                            call move_alloc(part, temp)
                             expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
-                            call expand_macros_internal(part, expanded, imacro, macros)
-                            call move_alloc(part, expanded)
+                            ! Scan from the replacement: it is already expanded, but it may
+                            ! end with the name of a function-like macro whose arguments are
+                            ! in the rest of the line.
+                            c = m_start - 1
                         end if
                     end if
-                end do
+                else
+                    m_end = start - 1
+                    ! Rescan the replacement text on its own while the macro is
+                    ! disabled, then splice it in and scan the line from there, so that a
+                    ! function-like macro name produced by the replacement can pick
+                    ! up its arguments from the rest of the line.
+                    macros(i)%expanding = .true.
+                    call expand_macros_internal(temp, trim(macros(i)%value), macros)
+                    macros(i)%expanding = .false.
+                    expanded = trim(expanded(:m_start - 1) // trim(temp) // expanded(m_end + 1:))
+                    call update_func_macro(expanded, macros)
+                    c = m_start - 1
+                end if
             end do
             ! Drop the trailing comment of a line that takes part in a
             ! continuation (its code ends with '&', or starts with '&'), so the
@@ -909,6 +940,62 @@ contains
                 if (tail(expanded(:pos - 1)) == '&' .or. head(adjustl(expanded(:pos - 1))) == '&') &
                         expanded = trim(expanded(:pos - 1))
             end if
+        end subroutine
+
+        !> Expand a macro argument on its own, unless it is already done.
+        !! @private
+        recursive subroutine expand_argument(res, arg, macros)
+            type(string), intent(inout)             :: res
+            type(string), intent(in)                :: arg
+            type(macro), allocatable, intent(inout) :: macros(:)
+
+            if (allocated(res%chars)) return
+            call expand_macros_internal(res%chars, arg%chars, macros)
+        end subroutine
+
+        !> Replace the `${NAME}` placeholders outside string literals by the
+        !! value of the macro.
+        !! @private
+        subroutine insert_placeholders(text, macros)
+            character(:), allocatable, intent(inout)    :: text
+            type(macro), intent(in)                     :: macros(:)
+            !private
+            integer :: c, j, k, pass
+            logical :: replaced
+            character :: q
+
+            ! A value may contain placeholders: they are replaced by the next
+            ! pass. The number of passes is bounded, as a value may name itself.
+            do pass = 1, size(macros)
+                if (index(text, '${') == 0) return
+                replaced = .false.
+                q = ' '
+                c = 0
+                do while (c < len_trim(text) - 2)
+                    c = c + 1
+                    if (q /= ' ') then
+                        if (text(c:c) == q) q = ' '
+                        cycle
+                    end if
+                    if (text(c:c) == '"' .or. text(c:c) == "'") then
+                        q = text(c:c)
+                        cycle
+                    end if
+                    if (text(c:c + 1) /= '${') cycle
+                    j = index(text(c:), '}')
+                    if (j == 0) return
+                    j = c + j - 1
+                    if (.not. is_defined(trim(text(c + 2:j - 1)), macros, idx=k)) cycle
+                    if (len(macros(k)%value) == 0 .and. .not. macros(k)%active) then
+                        c = j
+                        cycle
+                    end if
+                    text = text(:c - 1) // macros(k)%value // text(j + 1:)
+                    c = c + len_trim(macros(k)%value) - 1
+                    replaced = .true.
+                end do
+                if (.not. replaced) return
+            end do
         end subroutine
 
         !> Name of a function-like macro whose call is still open at the end
@@ -1058,6 +1145,60 @@ contains
         else
             errmsg = ''
         end if
+    end subroutine
+
+    !> Text with its @ref PASTE_OP markers written as `##`, for diagnostics.
+    !! @private
+    pure function show_operators(text) result(res)
+        character(*), intent(in)    :: text
+        character(len(text))        :: res
+        !private
+        integer :: i
+
+        do i = 1, len(text)
+            res(i:i) = merge('#', text(i:i), text(i:i) == PASTE_OP(1:1))
+        end do
+    end function
+
+    !> Build the character literal that `#` makes of a macro argument.
+    !!
+    !! Blanks between the tokens of the argument become one space, those at
+    !! its ends are dropped, and those inside a character literal are kept.
+    !! Each `"` is doubled, as in a Fortran character literal.
+    !!
+    !! @param[out] res Character literal, with its enclosing quotes
+    !! @param[in]  arg Argument as written in the call
+    !!
+    !! @private
+    pure subroutine stringize(res, arg)
+        character(:), allocatable, intent(out)  :: res
+        character(*), intent(in)                :: arg
+        !private
+        integer :: i
+        logical :: gap
+        character :: quote
+
+        res = '"'
+        gap = .false.
+        quote = ' '
+        do i = 1, len(arg)
+            if (quote == ' ' .and. (arg(i:i) == ' ' .or. arg(i:i) == achar(9))) then
+                gap = .true.
+                cycle
+            end if
+            if (gap .and. len(res) > 1) res = res // ' '
+            gap = .false.
+            if (arg(i:i) == '"' .or. arg(i:i) == "'") then
+                if (quote == ' ') then
+                    quote = arg(i:i)
+                else if (quote == arg(i:i)) then
+                    quote = ' '
+                end if
+            end if
+            res = res // arg(i:i)
+            if (arg(i:i) == '"') res = res // '"'
+        end do
+        res = res // '"'
     end subroutine
 
     !> Check whether a character can delimit an identifier.

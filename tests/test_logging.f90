@@ -296,19 +296,16 @@ TESTPROGRAM(test_logging)
         EXPECT_TRUE(index(msg, '--> padded.F90:3:1-2') > 0)
     END_TEST
 
-    ! Regression test for B36, B37, B39 and B41
+    ! Regression test for B36, B39 and B41
     TEST('test_review_priority')
         use fpx_logging
         use fpx_macro
-        use fpx_graph
         use fpx_operators, only: evaluate_expression
         use fpx_parser, only: preprocess
 
         type(macro), allocatable :: macros(:)
-        type(digraph) :: graph
         character(:), allocatable :: long
         character(8000) :: buf
-        logical :: overflow
         integer :: u, ios, k, v
         type(diagnostic_counts) :: counts
 
@@ -327,16 +324,6 @@ TESTPROGRAM(test_logging)
             EXPECT_STREQ(macros(3)%chars, 'b')
             EXPECT_STREQ(macros(3)%value, '5')
         end if
-
-        ! B37: the same edge added many times is stored once
-        graph = digraph(2)
-        do k = 1, 10
-            call graph%add_edge(1, 2, overflow)
-            EXPECT_TRUE(.not. overflow)
-        end do
-        EXPECT_TRUE(.not. graph%is_circular(1))
-        call graph%add_edge(2, 1)
-        EXPECT_TRUE(graph%is_circular(1))
 
         ! B39: 64-bit arithmetic, clamped when returned as a default integer
         call clear(macros)

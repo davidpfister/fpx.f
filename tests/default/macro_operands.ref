@@ -1,0 +1,34 @@
+! Regression test for B54: the operands of '#' and '##' are not expanded,
+! the other arguments are, whatever the order of the definitions
+s1 = "V"
+s2 = "5"
+s3 = "__LINE__" // "20"
+s4 = "ID(V)" // "V" // "5"
+c1 = found + V2
+c2 = 51
+m1 = "V" + 5 + V_t
+v1 = VV + h(5, h(5))
+v2 = "V, 2" // "" // "f(V,1), (V)"
+v3 = "V" // "V, ID(V)" // f(5, 5)+ k("V, ID(V)")
+v4 = "V" // "" // f()
+i1 = 1 + 5
+g1 = 2+1
+r1 = r(1+5) + r(2+5)
+! An empty operand of '##' is accepted (D9: ag15, tp02)
+e1 = [y, z, ]
+e2 = [123, 123, ]
+e3 = [bc, ac, ab, c, ]
+e4 = [b, "" +  + _t, 5, p, ]
+! Quotes are doubled, and blanks between tokens reduced to one space,
+! by '#' (D8: st02, st03)
+q1 = "The ""quick"" brown fox"
+q2 = """V""" // """two  blanks"" 'and  ""more""'" // ""
+q3 = """a"" , b c,""d"""
+q5 = "a ## b" // """a##b""" // "c##d" // ""
+q4 = """V""" // """""""V"""""""
+! The variables of nested loops are replaced before the other macros
+real_x = x_4 // "real" // "4" // "V"
+
+real_x = x_8 // "real" // "8" // "V"
+
+

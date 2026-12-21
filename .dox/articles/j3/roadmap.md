@@ -71,6 +71,7 @@ not conform.
 |Predefined macros|pm01-pm03, pm10, pm15, pm20, pm30, pm40-pm42, pm50-pm52, pm61|`__LINE__`, `__FILE__`, `__DATE__` (`"Dec  9 2026"`), `__TIME__`, `__STDF__` = 1; no `__STDC__` nor `__cplusplus`; the other predefined names (`__FPX__`, `_WIN32`, ...) are in the reserved name space.|
 |Argument gathering|ag01, ag05, ag07, ag11, ag13, lb01, lb03, lb05, cm03, cm05, cm09, cm11|Commas in `( )` and `(/ /)`; comments and comment lines inside the arguments are removed; a wrong number of arguments is reported.|
 |Continued invocations|lb07 (option R)|`&` continuation inside the arguments. An invocation continued without `&` is reported, which option R allows.|
+|Macro arguments|st01-st03, tp02, tp03, me01, rs03, ag15|An argument is expanded on its own before it is substituted, except as an operand of `#` or `##`: `S(V)` gives `"V"`, `C(V,1)` gives `V1`, `ID(ID(1))` gives `1`. An empty operand of `##` is a placemarker: `C(z,)` gives `z`. `#` doubles each `"` and reduces the blanks between tokens to one space.|
 |Variadic macros|vm01, vm05, vo01-vo09|`__VA_ARGS__` and `__VA_OPT__`.|
 |Recursion prevention|rs01, rs05, rse01, rse02, rse05|A macro met again in its own expansion is left as it is; an expansion that looks like a directive is not one.|
 |Missing include file|in20, in22, in24|Quoted and angled forms; a missing file is an error.|
@@ -88,10 +89,6 @@ program is accepted without a message.
 |D3|cm07|`x = 1 /* c */ + 2`|`x = 1 + 2`|`/* */` is not a comment on Fortran source lines; the line is unchanged.|Changes output|
 |D4|co05|`#define A 1 /* two`<br>`  lines */ 2`|The comment goes on to the next line.|A comment on a directive line ends with the line unless the line ends with `\`.|Missing diagnostic|
 |D5|ag03, me10|`ASSIGN( A(1,2)[3,4], 10 )`<br>`F(foo{T1, T2})`|Commas inside `[ ]` and `{ }` separate arguments: wrong argument count.|Commas inside `[ ]` and `{ }` do not separate arguments.|Changes output|
-|D6|rs03, me01|`#define ID(x) x`<br>`ID(ID(1))`|`ID(1)`|`1`: the argument is fully expanded before the outer macro is disabled.|Changes output|
-|D7|st01, tp03, me01|`#define V 5`, `S(V)` with `#define S(x) #x`; `C(V,1)` with `#define C(a,b) a ## b`|`"5"`, `51`|`"V"`, `V1`: arguments of `#` and `##` are not expanded (known bug B54).|Changes output|
-|D8|st02, st03|`STR( The "quick"   brown fox )`|`"The "quick"   brown rabbit"`|`"The ""quick"" brown fox"`: blanks become one space and `"` is doubled. With D7 fixed, `fox` stays.|Changes output|
-|D9|ag15, tp02|`C(,y)`, `C(z,)`, `C(,)` with `#define C(a,b) a ## b`|Syntax errors.|`y`, `z` and nothing: an empty argument is a placemarker.|Changes output|
 |D10|lb07|`MAC(l, m&` / `      n&` / `      &o, p)`|Argument `mno`.|Argument `m no`: only the `&`, the new-line and the blanks of a leading `&` are removed; the blank before `n` separates two tokens.|Changes output|
 |D11|ag17|A `#define` line between the continued arguments of an invocation|The directive is processed.|Directives are not recognized inside the arguments.|Changes output (rare)|
 |D12|in18|`#define HDR "b.inc"`<br>`#include HDR`|"Malformed #include directive"|The macro is expanded, then the directive is one of the first two forms.|Changes output|
@@ -145,17 +142,16 @@ the current text substitution cannot express. The suggested order:
 1. **Brackets in arguments (D5).** In argument separation, count `[ ]`
    and `{ }` like `( )`, outside character literals. Independent of the
    other steps.
-2. **Two forms of each argument (D6, D7).** Expand each argument on its
-   own, as if it were the rest of the file (me01), before the macro is
-   marked as being expanded. Substitute the expanded form, except next to
-   `#` and `##`, where the raw form is used. This also closes bug B54 of
-   `BUGS.md`.
-3. **Placemarkers (D9).** Represent an empty argument by a placemarker
-   character (like the `NOEXPAND` marker), apply the `##` rules of tp02,
-   and remove the remaining placemarkers before the rescan (rs01).
-4. **Stringizing (D8).** Build the literal from the raw argument: trim
-   it, reduce inner runs of blanks to one space, double each `"`, and
-   enclose it in `"`.
+2. **Two forms of each argument (D6, D7).** Done: each argument is
+   expanded on its own, and the raw form is used next to `#` and `##`.
+   Test: `tests/default/macro_operands.F90`.
+3. **Placemarkers (D9).** Done: an empty operand of `##` is held by a
+   marker, which is removed once the operands are pasted.
+   Test: `tests/default/macro_operands.F90`.
+4. **Stringizing (D8).** Done: `stringize` in `src/macro.f90` builds the
+   literal from the raw argument. Blanks inside a character literal are
+   kept, as st02 retains the spelling of each token.
+   Test: `tests/default/macro_operands.F90`.
 5. **Blanks at continuations (D10).** When joining the lines of an
    invocation, remove the trailing `&` and the new-line, and the blanks
    up to a leading `&` only when there is one; otherwise keep the blank
