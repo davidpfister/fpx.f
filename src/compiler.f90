@@ -18,6 +18,7 @@ contains
     !> Name of the compiler, for `__COMPILER__`: the compiler that runs fpx
     !! when `is_standalone` (`FC`, or the calling compiler), otherwise the
     !! compiler that built fpx.
+    !! @ingroup group_fpx_compiler 
     function get_compiler(is_standalone) result(res)
         logical, intent(in) :: is_standalone
         character(:), allocatable :: res
@@ -30,6 +31,7 @@ contains
     !! The library calls this form: gfortran keeps the length of a
     !! deferred-length function result in a static variable of the caller,
     !! which threads running at the same time would share (GCC PR 113797).
+    !! @ingroup group_fpx_compiler 
     subroutine get_compiler_to(res, is_standalone)
         character(:), allocatable, intent(out) :: res
         logical, intent(in) :: is_standalone
@@ -56,6 +58,7 @@ contains
     !> Detects current compiler and prints name, vendor, and version
     !! @ingroup group_fpx_compiler
     !! @b Remarks
+    !! @ingroup group_fpx_compiler 
     subroutine compilerinfo_to(res)
         character(:), allocatable, intent(out) :: res
         !private
@@ -106,6 +109,7 @@ contains
     !!
     !! Only the direct parent is inspected: the process API returns the parent
     !! of the current process, so there is no walk up the process tree.
+    !! @ingroup group_fpx_compiler 
     subroutine caller_name_to(res)
 #ifdef _WIN32
         use fpx_process_windows, only: get_parent_pid_windows, process_name_windows
@@ -140,7 +144,7 @@ contains
     !! - `NVFORTRAN.EXE` to `nvfortran`
     !!
     !! @return Canonical executable name.
-    !! @ingroup group_fpx_compiler
+    !! @ingroup group_fpx_compiler 
     subroutine normalized_name_to(res, name)
         character(:), allocatable, intent(out)  :: res
         character(:), allocatable, intent(in)   :: name
