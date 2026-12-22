@@ -16,7 +16,7 @@ auto-examples = false
 cpp.suffixes = ["F90", "f90"]
 # The version is given as integers: a quoted string does not survive the
 # shell on Linux and macOS (the quotes are removed), while it does on Windows.
-cpp.macros = ["_FPM", "_VERSION_MAJOR=1", "_VERSION_MINOR=2", "_VERSION_PATCH=2"]
+cpp.macros = ["_FPM", "_VERSION_MAJOR=1", "_VERSION_MINOR=5", "_VERSION_PATCH=0"]
 
 # _WIN32 selects the Windows code paths of the library, the app and the tests
 # (path separator, INCLUDE separator, process API). gfortran does not
