@@ -20,13 +20,13 @@ TESTPROGRAM(test_cli)
 #ifdef _WIN32
         character(*), parameter :: fpxcmd   = ' tests\cli\test.f90 tests\cli\test.out.f90 -Itests\cli\include'
         character(*), parameter :: srcpath  = 'tests\cli\test.out.f90'
-        character(*), parameter :: exepath  = 'tests\cli\test.out.exe'
+        character(*), parameter :: exepath  = 'tests\cli\test_out.exe'
         character(*), parameter :: defcmd   = ' tests\cli\defines.F90 tests\cli\defines.out -DFOO=7 -D BAR -U_WIN32 -I tests\cli\include'
         character(*), parameter :: defout   = 'tests\cli\defines.out'
 #else
         character(*), parameter :: fpxcmd   = ' tests/cli/test.f90 tests/cli/test.out.f90 -Itests/cli/include'
         character(*), parameter :: srcpath  = 'tests/cli/test.out.f90'
-        character(*), parameter :: exepath  = 'tests/cli/test.out.exe'
+        character(*), parameter :: exepath  = 'tests/cli/test_out.exe'
         character(*), parameter :: defcmd   = ' tests/cli/defines.F90 tests/cli/defines.out -DFOO=7 -D BAR -U_WIN32 -I tests/cli/include'
         character(*), parameter :: defout   = 'tests/cli/defines.out'
 #endif
@@ -34,7 +34,7 @@ TESTPROGRAM(test_cli)
         character(*), parameter :: outpath  = 'output.txt'
         character(*), parameter :: fpxcmd   = ' cli\test.f90 cli\test.out.f90 -Icli\include'
         character(*), parameter :: srcpath  = 'cli\test.out.f90'
-        character(*), parameter :: exepath  = 'cli\test.out.exe'
+        character(*), parameter :: exepath  = 'cli\test_out.exe'
         character(*), parameter :: defcmd   = ' cli\defines.F90 cli\defines.out -DFOO=7 -D BAR -U_WIN32 -I cli\include'
         character(*), parameter :: defout   = 'cli\defines.out'
 #endif
